@@ -26,13 +26,16 @@ def _user(
     demo: str | None,
     guest: str | None = None,
 ) -> str:
-    """Sin cuentas, un id de navegador basta. Con ASSISTANT_REQUIRES_ACCOUNT=1, hace falta sesión."""
-    bearer = (authorization or "").lower().startswith("bearer ")
+    """Un Bearer válido identifica a la persona. Sin él, un invitado sigue pudiendo hablar."""
+    if authorization and authorization.lower().startswith("bearer "):
+        from app.auth import verify_jwt
+
+        return verify_jwt(authorization.split(" ", 1)[1])["user_id"]
     if not settings.assistant_requires_account:
-        if settings.allow_demo_auth and demo and not bearer:
+        if settings.allow_demo_auth and demo and not (authorization or "").lower().startswith("bearer "):
             return demo[:80]
         return (guest or "guest").strip()[:80] or "guest"
-    demo_ok = bool(settings.allow_demo_auth and demo and not bearer)
+    demo_ok = bool(settings.allow_demo_auth and demo)
     if not settings.assistant_public and not demo_ok:
         if authorization or demo:
             raise HTTPException(status_code=403, detail="The assistant is not open to users yet.")

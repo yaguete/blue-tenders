@@ -10,6 +10,7 @@ from app.partners.cordis import (
     SOURCES,
     content_hash,
     criteria_hash,
+    directory_from_zip,
     fetch_zip,
     parse_file,
     parse_zip,
@@ -46,6 +47,7 @@ def _one(source_id: str, store, vertical, criteria: str, *, file: Path | None, f
     if file is not None:
         parsed = parse_file(file, source_id=source_id, programme_id=spec["programme_id"], vertical=vertical)
         headers = {}
+        store.replace_cordis_directory(directory_from_zip(file.read_bytes()))
     else:
         etag = None if force or known.get("criteria_hash") != criteria else known.get("etag")
         modified = None if etag is None else known.get("last_modified")
@@ -56,6 +58,7 @@ def _one(source_id: str, store, vertical, criteria: str, *, file: Path | None, f
         parsed = parse_zip(
             blob, source_id=source_id, programme_id=spec["programme_id"], vertical=vertical
         )
+        store.replace_cordis_directory(directory_from_zip(blob))
     digest = content_hash(parsed)
     meta = {
         "etag": headers.get("etag") or known.get("etag"),

@@ -16,8 +16,11 @@ def funders() -> list[dict]:
 @router.get("/vertical")
 def vertical() -> dict:
     current = load_vertical()
+    from app.accounts.profile import basins
+
     return {
         "id": current.id,
         "name": current.name,
         "subsectors": [s.model_dump() for s in current.active_subsectors],
+        "basins": basins(),
     }

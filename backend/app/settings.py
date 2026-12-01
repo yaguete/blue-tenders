@@ -16,9 +16,20 @@ class Settings(BaseSettings):
     voyage_api_key: str = ""
     resend_api_key: str = ""
     resend_from: str = "Blue Tender <alerts@localhost>"
+    # off: construye el correo y lo deja en email_outbox (held). outbox: igual, revisable.
+    # resend: envía. Exige clave, remitente y las dos URLs; si falta algo, el job se para.
+    email_delivery: str = "off"
+    # Mientras esté en falso no se pide consentimiento: el correo no sale (D9).
+    email_alerts: bool = False
+    public_base_url: str = ""
+    api_base_url: str = ""
+    supabase_jwks_url: str = ""
     ops_email: str = ""
     heartbeat_url: str = ""
     admin_token: str = ""
+    link_secret: str = ""
+    # Línea «para ti» en el resumen. Apagada: llama a Haiku y saca texto del usuario del EEE.
+    digest_why: bool = False
     # Clave del portal de desarrolladores de Doffin. Sin ella se usa la API interna de su web.
     doffin_api_key: str = ""
     # Se cambia por un Bearer de 24 h. Sin ella el adaptador no arranca.

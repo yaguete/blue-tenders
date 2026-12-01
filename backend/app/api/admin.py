@@ -34,3 +34,21 @@ def resolve(item_id: str, x_admin_token: str | None = Header(default=None)) -> d
         raise HTTPException(status_code=404, detail="Review item not found")
     store.save(data)
     return {"ok": True}
+
+
+@router.get("/outbox")
+def outbox(x_admin_token: str | None = Header(default=None)) -> list[dict]:
+    _auth(x_admin_token)
+    return [
+        {
+            "id": row.get("id"),
+            "user_id": row.get("user_id"),
+            "kind": row.get("kind"),
+            "subject": row.get("subject"),
+            "status": row.get("status"),
+            "created_at": row.get("created_at"),
+            "html": row.get("html"),
+            "text": row.get("text_body"),
+        }
+        for row in get_store().list_outbox(50)
+    ]

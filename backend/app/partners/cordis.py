@@ -237,6 +237,41 @@ def _codes(value: str | None) -> list[str]:
     return [part.strip() for part in _SPLIT.split(value or "") if part.strip()]
 
 
+def directory_from_zip(blob: bytes) -> list[dict]:
+    """Todas las organizaciones del volcado, no solo las del corte. Para el onboarding."""
+    from app.accounts.profile import name_norm
+
+    archive = zipfile.ZipFile(io.BytesIO(blob))
+    grouped: dict[str, dict] = {}
+    for row in _csv(archive, "organization.csv"):
+        name = (row.get("name") or "").strip()
+        pic = (row.get("organisationID") or "").strip()
+        if not name or not pic:
+            continue
+        org = grouped.setdefault(
+            pic,
+            {
+                "pic": pic,
+                "name": name,
+                "name_norm": name_norm(name),
+                "country": country_iso2(row.get("country")),
+                "activity_type": (row.get("activityType") or "").strip() or None,
+                "sme": _sme(row.get("SME")),
+                "projects_total": 0,
+                "_projects": set(),
+            },
+        )
+        project_id = (row.get("projectID") or "").strip()
+        if project_id and project_id not in org["_projects"]:
+            org["_projects"].add(project_id)
+            org["projects_total"] += 1
+    rows = []
+    for org in grouped.values():
+        org.pop("_projects", None)
+        rows.append(org)
+    return rows
+
+
 def _csv(archive: zipfile.ZipFile, name: str):
     member = next((info for info in archive.namelist() if info.split("/")[-1] == name), None)
     if member is None:

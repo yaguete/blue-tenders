@@ -49,6 +49,19 @@ export default function FundersPage() {
               {row.last_verified && (
                 <p className="mt-1 font-mono text-xs text-muted-foreground">Checked {row.last_verified}</p>
               )}
+              <button
+                type="button"
+                className="mt-2 cursor-pointer text-sm underline"
+                onClick={() =>
+                  api("/alerts", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ kind: "search", name: row.name, cadence: "weekly", filters: { funder_id: [row.id] } }),
+                  })
+                }
+              >
+                {t("followFunder")}
+              </button>
             </div>
           </li>
         ))}

@@ -2,11 +2,12 @@
 
 import threading
 import time
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from html import unescape
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Header, HTTPException, Query
 from fastapi.responses import PlainTextResponse
 
 from app.matching.fit import explain_fit
@@ -155,6 +156,9 @@ def search(
     profile_country: str | None = None,
     profile_entity: str | None = None,
     profile_trl: int | None = None,
+    include_ineligible: bool = False,
+    authorization: Annotated[str | None, Header()] = None,
+    x_demo_user: Annotated[str | None, Header()] = None,
 ) -> dict:
     items = cached_opportunities()
     # El aviso de la tarjeta se calcula siempre. El interruptor deja solo las subvenciones
@@ -173,7 +177,6 @@ def search(
         consortium_required, mission_ocean, amount_min, amount_max, cofunding_min, sea_basin or [],
         trl, closing_within_days, deadline or [], exclude_unknown, limit, offset,
     )
-    found = search_opportunities(items, filters)
     profile = None
     if profile_country or profile_entity or profile_subsector or profile_trl:
         profile = {
@@ -182,6 +185,17 @@ def search(
             "subsectors": profile_subsector or [],
             "trl": profile_trl,
         }
+    dismissed = set()
+    from app.auth import optional_identity
+
+    ident = optional_identity(authorization, x_demo_user)
+    if ident:
+        dismissed = get_store().dismissed_ids(ident["user_id"])
+    if profile or dismissed:
+        wide = replace(filters, limit=10000, offset=0)
+        found = search_opportunities(items, wide)
+    else:
+        found = search_opportunities(items, filters)
     rows = []
     for item in found["items"]:
         row = _card(item, counts_by_id.get(item.id))
@@ -192,23 +206,31 @@ def search(
             row["fit"] = fit
         rows.append(row)
     if profile:
-        # Solo reordena esta página. Con offset, las páginas no encajan entre sí.
-        # /search no manda profile_*.
         rows.sort(key=lambda row: {"strong": 0, "possible": 1, "check": 2, "likely_ineligible": 3}.get(
             (row.get("fit") or {}).get("level"), 2
         ))
         hidden = sum(1 for row in rows if (row.get("fit") or {}).get("level") == "likely_ineligible")
+        if not include_ineligible:
+            rows = [row for row in rows if (row.get("fit") or {}).get("level") != "likely_ineligible"]
     else:
         hidden = 0
-    suggestion = suggest_relaxation(items, filters) if found["total"] == 0 else None
+    if dismissed:
+        rows = [row for row in rows if row["id"] not in dismissed]
+    if profile or dismissed:
+        total = len(rows)
+        page = rows[offset : offset + limit]
+    else:
+        total = found["total"]
+        page = rows
+    suggestion = suggest_relaxation(items, filters) if total == 0 else None
     return {
-        "total": found["total"],
+        "total": total,
         "counts": found["counts"],
         "unknown": found["unknown"],
         "facets": found["facets"],
         "hidden_ineligible": hidden,
         "suggestion": suggestion,
-        "items": [row for row in rows if (row.get("fit") or {}).get("level") != "likely_ineligible"],
+        "items": page,
     }
 
 
@@ -218,10 +240,14 @@ def stats() -> dict:
 
 
 @router.get("/{opportunity_id}")
-def detail(opportunity_id: str) -> dict:
+def detail(
+    opportunity_id: str,
+    authorization: Annotated[str | None, Header()] = None,
+    x_demo_user: Annotated[str | None, Header()] = None,
+) -> dict:
     store = get_store()
     item = store.get(opportunity_id)
-    if item is None or not item.searchable():
+    if item is None or (not item.searchable() and not item.superseded_by):
         raise HTTPException(status_code=404, detail="Opportunity not found")
     payload = item.model_dump(mode="json")
     for field in ("title", "title_en", "description"):
@@ -242,6 +268,16 @@ def detail(opportunity_id: str) -> dict:
         payload["ending_soon"] = ending_soon_for(item, store, vertical, track=record)
     payload["awards"] = store.awards_for(item.call_id)
     payload["updated_at"] = item.analysis.updated_at.isoformat() if item.analysis and item.analysis.updated_at else None
+    from app.auth import optional_identity
+
+    ident = optional_identity(authorization, x_demo_user)
+    if ident:
+        org = store.organization_for(ident["user_id"])
+        payload["fit"] = explain_fit(item, org)
+        payload["saved"] = store.saved_row(ident["user_id"], item.id)
+        payload["dismissed"] = item.id in store.dismissed_ids(ident["user_id"])
+    if item.superseded_by:
+        payload["superseded_by"] = item.superseded_by
     return payload
 
 
@@ -284,22 +320,54 @@ def _card(item: Opportunity, wrapping_up: int | None = None) -> dict:
     return row
 
 
+def user_calendar(items: list[Opportunity]) -> str:
+    events = [_event(item) for item in items if item.deadline_at]
+    return "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//blue-tender//EN\r\n" + "".join(events) + "END:VCALENDAR\r\n"
+
+
 def _ics(item: Opportunity) -> str:
+    return "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//blue-tender//EN\r\n" + _event(item) + "END:VCALENDAR\r\n"
+
+
+def _ics_text(value: str) -> str:
+    text = value.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n")
+    line = f"SUMMARY:{text}"
+    folded = []
+    while len(line.encode("utf-8")) > 75:
+        cut = 73
+        while len(line[:cut].encode("utf-8")) > 75:
+            cut -= 1
+        folded.append(line[:cut])
+        line = " " + line[cut:]
+    folded.append(line)
+    return "\r\n".join(folded)
+
+
+def _event(item: Opportunity) -> str:
     when = item.deadline_at
     assert when is not None
     if when.tzinfo is None:
         when = when.replace(tzinfo=UTC)
     stamp = when.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
     title = (item.title_en or item.title).replace("\n", " ")
+    alarms = ""
+    for days in (14, 7, 3, 1):
+        alarms += (
+            "BEGIN:VALARM\r\n"
+            f"TRIGGER:-P{days}D\r\n"
+            "ACTION:DISPLAY\r\n"
+            f"DESCRIPTION:Deadline in {days} days\r\n"
+            "END:VALARM\r\n"
+        )
     return (
-        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//blue-tender//EN\r\n"
         "BEGIN:VEVENT\r\n"
         f"UID:{item.id}@blue-tender\r\n"
         f"DTSTAMP:{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}\r\n"
         f"DTSTART:{stamp}\r\n"
-        f"SUMMARY:{title}\r\n"
+        f"{_ics_text(title)}\r\n"
         f"URL:{item.url}\r\n"
-        "END:VEVENT\r\nEND:VCALENDAR\r\n"
+        f"{alarms}"
+        "END:VEVENT\r\n"
     )
 
 

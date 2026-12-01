@@ -436,7 +436,8 @@ def test_real_users_are_blocked_until_the_dpa_is_signed(client, monkeypatch):
         headers={"Authorization": "Bearer token"},
         json={"message": "Hello"},
     )
-    assert signed.status_code == 403
+    # Un token que no es un JWT no es una sesión. Una sesión válida no se cierra: ADR 0012.
+    assert signed.status_code == 401
 
 
 def test_uploads_have_limits_a_purge_and_leave_with_the_account(client):

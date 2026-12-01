@@ -27,6 +27,8 @@ def test_a_later_ted_notice_hides_the_placsp_copy_already_stored(tmp_path):
     ids = {item.id: item.listed for item in kept}
     assert ids[ted.id] is True
     assert ids[placsp.id] is False
+    hidden = next(item for item in kept if item.id == placsp.id)
+    assert hidden.superseded_by == ted.id
     store.upsert_opportunities(kept)
     saved = {item.id: item.listed for item in store.opportunities()}
     assert saved[ted.id] is True

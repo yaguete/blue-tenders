@@ -20,6 +20,13 @@ _PK = {
     "partner_participations": ("org_id", "project_id"),
     "opportunity_partner_matches": ("opportunity_id", "org_id"),
     "opportunity_track_record": ("opportunity_id",),
+    "user_prefs": ("user_id",),
+    "memberships": ("user_id", "org_id"),
+    "saved_opportunities": ("user_id", "opportunity_id"),
+    "opportunity_dismissals": ("user_id", "opportunity_id"),
+    "edition_subscriptions": ("user_id", "scope", "scope_id"),
+    "calendar_tokens": ("user_id",),
+    "cordis_orgs": ("pic",),
 }
 
 
@@ -61,6 +68,22 @@ class Query:
         return self
 
     def order(self, *_args, **_kwargs):
+        return self
+
+    def gt(self, column: str, value):
+        self.filters.append(("gt", column, value))
+        return self
+
+    def lt(self, column: str, value):
+        self.filters.append(("lt", column, value))
+        return self
+
+    def text_search(self, column: str, query: str, _options=None):
+        self.filters.append(("search", column, query))
+        return self
+
+    def ilike(self, column: str, pattern: str):
+        self.filters.append(("ilike", column, pattern))
         return self
 
     def upsert(self, rows):
@@ -133,4 +156,16 @@ class Query:
                 return False
             if kind == "is" and value == "null" and current is not None:
                 return False
+            if kind == "gt" and not (current is not None and current > value):
+                return False
+            if kind == "lt" and not (current is not None and current < value):
+                return False
+            if kind == "search":
+                hay = str(current or "").lower()
+                if not all(token.lower() in hay for token in str(value).split() if token):
+                    return False
+            if kind == "ilike":
+                needle = str(value).replace("%", "").lower()
+                if needle not in str(current or "").lower():
+                    return False
         return True

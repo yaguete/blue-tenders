@@ -18,6 +18,7 @@ class SearchFilters:
     status: list[str] = field(default_factory=list)
     subsector: list[str] = field(default_factory=list)
     programme_id: list[str] = field(default_factory=list)
+    funder_id: list[str] = field(default_factory=list)
     country: list[str] = field(default_factory=list)
     entity_type: str | None = None
     consortium_required: bool | None = None
@@ -36,6 +37,8 @@ class SearchFilters:
     def __post_init__(self) -> None:
         if isinstance(self.country, str):
             self.country = [self.country] if self.country else []
+        if isinstance(self.funder_id, str):
+            self.funder_id = [self.funder_id] if self.funder_id else []
 
 
 @dataclass
@@ -445,6 +448,8 @@ def _match(item: Opportunity, filters: SearchFilters, today: date) -> bool:
     if filters.subsector and not _overlap(item.subsectors, filters.subsector, filters):
         return False
     if filters.programme_id and not _eq(item.programme_id, filters.programme_id, filters):
+        return False
+    if filters.funder_id and not _eq(item.funder_id, filters.funder_id, filters):
         return False
     if filters.country and not _country(item, filters.country, filters):
         return False

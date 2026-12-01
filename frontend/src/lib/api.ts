@@ -50,11 +50,28 @@ export type SearchResponse = {
   items: Card[];
 };
 
+let accessToken: string | null = null;
+
+export function setAccessToken(token: string | null) {
+  accessToken = token;
+}
+
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   if (typeof window !== "undefined") {
-    const demo = window.localStorage.getItem("demo-user");
-    if (demo) headers.set("X-Demo-User", demo);
+    if (!accessToken) {
+      const { supabase } = await import("@/lib/session");
+      const client = supabase();
+      if (client) {
+        const { data } = await client.auth.getSession();
+        accessToken = data.session?.access_token ?? null;
+      }
+    }
+    if (accessToken) headers.set("Authorization", `Bearer ${accessToken}`);
+    else if (process.env.NEXT_PUBLIC_DEMO_AUTH === "1") {
+      const demo = window.localStorage.getItem("demo-user");
+      if (demo) headers.set("X-Demo-User", demo);
+    }
   }
   const response = await fetch(`${API_URL}${path}`, { ...init, headers, cache: "no-store" });
   if (!response.ok) {

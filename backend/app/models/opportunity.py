@@ -195,6 +195,10 @@ class Opportunity(BaseModel):
     dedupe_key: str | None = None
     # Cierre explícito: cancelación de la fuente, o una página que ya no lista la convocatoria.
     closed_at: datetime | None = None
+    # Hora de primera indexación. Supabase la pone la columna; FileStore, al insertar.
+    created_at: datetime | None = None
+    # Otra ficha del mismo expediente que ganó la deduplicación. El seguimiento la sigue.
+    superseded_by: str | None = None
     raw: dict = Field(default_factory=dict, exclude=True)
     # No se guarda. La ingesta lo vuelca en la cola de revisión al indexar.
     review_items: list[dict] = Field(default_factory=list, exclude=True)

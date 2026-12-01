@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import { Assistant } from "@/components/assistant/drawer";
 import { ThemeModeToggle } from "@/components/theme-mode-toggle";
+import { useAccount, mergeAnonymous } from "@/lib/session";
 import { clearCompare } from "@/lib/compare";
 import { setTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
@@ -90,6 +91,18 @@ function NavLinks({ pathname, onNavigate, menu }: { pathname: string; onNavigate
 export function Shell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const [menuOpen, setMenuOpen] = useState(false);
+  const account = useAccount();
+  const [updates, setUpdates] = useState(0);
+
+  useEffect(() => {
+    if (!account.me) return;
+    mergeAnonymous();
+    import("@/lib/api").then(({ api }) =>
+      api<{ count: number }>("/me/updates/count")
+        .then((body) => setUpdates(body.count))
+        .catch(() => setUpdates(0)),
+    );
+  }, [account.me]);
 
   useEffect(() => {
     setMenuOpen(false);
@@ -136,7 +149,17 @@ export function Shell({ children }: { children: React.ReactNode }) {
           <nav className="hidden items-center justify-center gap-4 sm:flex" aria-label="Primary">
             <NavLinks pathname={pathname} />
           </nav>
-          <div className="flex justify-end sm:hidden">
+          <div className="flex items-center justify-end gap-3">
+            {account.email && !account.anonymous ? (
+              <Link href="/updates" className="hidden text-sm text-muted-foreground hover:text-foreground sm:inline">
+                Updates{updates > 0 ? ` (${updates})` : ""}
+              </Link>
+            ) : (
+              <Link href="/login" className="hidden text-sm sm:inline">
+                Sign in
+              </Link>
+            )}
+            <div className="flex justify-end sm:hidden">
             <button
               type="button"
               className="flex size-9 cursor-pointer items-center justify-center text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -147,6 +170,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
             >
               <MenuGlyph open={menuOpen} />
             </button>
+            </div>
           </div>
         </div>
         {menuOpen && (

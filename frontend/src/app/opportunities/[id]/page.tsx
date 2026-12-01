@@ -4,6 +4,7 @@ import { ArrowLeft, Calendar, ChevronDown, Columns2, FileText, Globe, SquareArro
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState } from "react";
 import { LoadingState } from "@/components/loading-state";
+import { SaveButton, NotInterested } from "@/components/save-actions";
 import { api } from "@/lib/api";
 import { addCompare, comparePath, useCompareIds } from "@/lib/compare";
 import { calendarDay, money, shortTitle, shownBudget, when } from "@/lib/format";
@@ -177,16 +178,28 @@ export default function OpportunityPage() {
 
   useEffect(() => {
     setTrackOpen(false);
-    api<Detail>(`/opportunities/${params.id}`)
-      .then(setItem)
+    api<Detail & { superseded_by?: string | null; saved?: unknown }>(`/opportunities/${params.id}`)
+      .then((found) => {
+        if (found.superseded_by) {
+          router.replace(`/opportunities/${found.superseded_by}`);
+          return;
+        }
+        setItem(found);
+        if (found.saved) {
+          api(`/saved/${found.id}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ seen: true }),
+          }).catch(() => undefined);
+        }
+      })
       .catch((err: Error) => setError(err.message));
-  }, [params.id]);
+  }, [params.id, router]);
 
   if (error) return <p className="text-sm text-status-urgent">{t("error")}</p>;
   if (!item) return <LoadingState label={t("loadingCall")} />;
 
   const low = item.facts.some((fact) => fact.confidence < 0.75 && ["deadline_at", "cofunding_min"].includes(fact.field));
-  const category = [item.kind, item.funder_id, item.programme_id].filter(Boolean).join(" · ");
   const closed = item.status === "closed";
   const topic = Boolean(item.topic_id);
   const budgetValue =
@@ -247,7 +260,29 @@ export default function OpportunityPage() {
           {t("back")}
         </button>
         <h1 className="text-3xl font-semibold tracking-tight">{heading}</h1>
-        {item.buyer?.name && <p className="text-sm text-muted-foreground">{item.buyer.name}</p>}
+        <p className="flex flex-wrap items-baseline gap-x-3 text-sm text-muted-foreground">
+            <span className="text-muted-foreground/70">
+              {t("updated")} {item.updated_at ? when(item.updated_at) : "—"}
+            </span>
+            {item.buyer?.name && <span>{item.buyer.name}</span>}
+            {item.language && item.language !== "en" && hasTranslation && (
+              <span className="inline-flex items-baseline gap-1.5">
+                <Globe className="size-3.5 shrink-0 self-center" aria-hidden />
+                {original ? (
+                  <button type="button" className="cursor-pointer underline text-foreground" onClick={() => setOriginal(false)}>
+                    {t("showEnglish")}
+                  </button>
+                ) : (
+                  <>
+                    <span>{t("translatedFrom").replace("{language}", languageName(item.language))}</span>
+                    <button type="button" className="cursor-pointer underline text-foreground" onClick={() => setOriginal(true)}>
+                      {t("viewOriginal")}
+                    </button>
+                  </>
+                )}
+              </span>
+            )}
+        </p>
         {topic && (
           <div className="space-y-1 text-sm">
             <p>
@@ -285,15 +320,20 @@ export default function OpportunityPage() {
             {proposalLine(item) && <p>{proposalLine(item)}</p>}
           </div>
         )}
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-          <a
-            href={item.url}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex bg-primary px-3 py-1.5 text-sm text-primary-foreground"
-          >
-            {item.notice === "pin" ? t("officialPage") : topic ? t("openOnPortal") : t("officialCall")}
-          </a>
+        <div className="space-y-6">
+          <div className="flex flex-wrap items-center gap-2">
+            <a
+              href={item.url}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex bg-primary px-3 py-1.5 text-sm text-primary-foreground"
+            >
+              {item.notice === "pin" ? t("officialPage") : topic ? t("openOnPortal") : t("officialCall")}
+            </a>
+            <SaveButton id={item.id} initial={Boolean((item as Detail & { saved?: unknown }).saved)} />
+            <NotInterested id={item.id} />
+          </div>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
           {!closed && item.deadline_at && (
             <a
               className="inline-flex items-center gap-1.5 text-sm underline"
@@ -330,32 +370,11 @@ export default function OpportunityPage() {
               ))}
             </ul>
           )}
-          {item.language && item.language !== "en" && hasTranslation && (
-            <p className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
-              <Globe className="size-4 shrink-0" aria-hidden />
-              {original ? (
-                <button type="button" className="cursor-pointer underline text-foreground" onClick={() => setOriginal(false)}>
-                  {t("showEnglish")}
-                </button>
-              ) : (
-                <>
-                  <span>{t("translatedFrom").replace("{language}", languageName(item.language))}</span>
-                  <button type="button" className="cursor-pointer underline text-foreground" onClick={() => setOriginal(true)}>
-                    {t("viewOriginal")}
-                  </button>
-                </>
-              )}
-            </p>
-          )}
+          </div>
         </div>
         {compareNote && <p className="text-sm text-muted-foreground">{compareNote}</p>}
+        <FitAndFollow item={item} />
         {low && <p className="text-sm text-status-soon">{t("verify")}</p>}
-        <p className="flex flex-wrap items-baseline gap-x-4 font-mono text-xs text-muted-foreground/70">
-          <span>{category}</span>
-          <span>
-            {t("updated")} {item.updated_at ? when(item.updated_at) : "—"}
-          </span>
-        </p>
         {portalNote && <p className="text-xs text-muted-foreground">* {portalNote}</p>}
       </header>
 
@@ -382,6 +401,69 @@ export default function OpportunityPage() {
 
       <TrackRecordSection item={item} open={trackOpen} onToggle={() => setTrackOpen((value) => !value)} />
     </article>
+  );
+}
+
+function FitAndFollow({ item }: { item: Detail }) {
+  const [note, setNote] = useState<string | null>(null);
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const ref = params.get("ref");
+    const alertId = params.get("alert");
+    if (!ref || !alertId) return;
+    api("/events/alert-click", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ref, alert_id: alertId, opportunity_id: item.id }),
+    }).catch(() => undefined);
+  }, [item.id]);
+  const fit = (item as Detail & { fit?: { line: string } | null; superseded_by?: string }).fit;
+  const superseded = (item as Detail & { superseded_by?: string }).superseded_by;
+  return (
+    <div className="space-y-2 text-sm">
+      {fit?.line && (
+        <p>
+          <span className="font-medium">{t("fitForYou")}. </span>
+          {fit.line} <span className="text-muted-foreground">{t("fitCaution")}</span>
+        </p>
+      )}
+      {superseded && (
+        <p>
+          <a className="underline" href={`/opportunities/${superseded}`}>{t("mergedInto")}</a>
+        </p>
+      )}
+      {item.status === "closed" && (
+        <button
+          type="button"
+          className="cursor-pointer underline"
+          onClick={() =>
+            api("/me/editions", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ scope: "opportunity", scope_id: item.id }),
+            }).then(() => setNote(t("editionSet")))
+          }
+        >
+          {t("notifyEdition")}
+        </button>
+      )}
+      {item.funder_id && (
+        <button
+          type="button"
+          className="cursor-pointer underline"
+          onClick={() =>
+            api("/alerts", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ kind: "search", name: item.funder_id, cadence: "weekly", filters: { funder_id: [item.funder_id] } }),
+            }).then(() => setNote(t("following")))
+          }
+        >
+          {t("followFunder")}
+        </button>
+      )}
+      {note && <p className="text-muted-foreground">{note}</p>}
+    </div>
   );
 }
 

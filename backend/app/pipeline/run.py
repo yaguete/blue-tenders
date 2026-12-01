@@ -129,6 +129,7 @@ def dedupe(tenders: list[Tender], store=None) -> list[Tender]:
             continue
         for rival in beaten:
             rival.listed = False
+            rival.superseded_by = tender.id
             unlist[rival.id] = rival
         still.append(tender)
     still.extend(unlist.values())

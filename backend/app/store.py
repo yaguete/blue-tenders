@@ -5,23 +5,65 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
+from app.accounts import AccountRecords
 from app.assistant.records import AssistantRecords
 from app.models.opportunity import NoticeKind, Opportunity
 from app.settings import settings
 
 _HISTORY_FIELDS = ("deadline_at", "status", "budget_total_eur")
 _ACCOUNT = {
-    "profiles": "app_profiles",
-    "saved": "app_saved",
-    "alerts": "app_alerts",
     "reviews": "app_reviews",
     "reports": "app_reports",
     "conversations": "app_conversations",
     "usage": "app_usage",
-    "suppressions": "app_suppressions",
 }
 
 _PARTNER_EMPTY = {"orgs": [], "projects": [], "participations": [], "sources": []}
+
+
+def _doc_signature(row: dict | None) -> list[str]:
+    if not row:
+        return []
+    urls = []
+    for doc in row.get("documents") or []:
+        if isinstance(doc, dict) and doc.get("url"):
+            urls.append(str(doc["url"]))
+    return sorted(urls)
+
+
+def _instant(value):
+    """Una fecha, sea `Z` o `+00:00`. None si no es una fecha."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        stamp = value
+    else:
+        text = str(value).replace("Z", "+00:00")
+        try:
+            stamp = datetime.fromisoformat(text)
+        except ValueError:
+            return None
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=UTC)
+    return stamp.astimezone(UTC)
+
+
+def _changed(field: str, old, new) -> bool:
+    if field == "deadline_at":
+        left, right = _instant(old), _instant(new)
+        if left is not None or right is not None:
+            return left != right
+    return old != new
+
+
+def _history_row(opportunity_id: str, field: str, old, new, when: str) -> dict:
+    return {
+        "opportunity_id": opportunity_id,
+        "field": field,
+        "old_value": old,
+        "new_value": new,
+        "changed_at": when,
+    }
 
 
 def _chunks(rows: list, size: int = 500):
@@ -113,6 +155,15 @@ def _empty() -> dict:
         "conversations": [],
         "usage": [],
         "suppressions": [],
+        "organizations": [],
+        "memberships": [],
+        "user_prefs": [],
+        "dismissals": [],
+        "account_events": [],
+        "edition_subscriptions": [],
+        "calendar_tokens": [],
+        "email_outbox": [],
+        "cordis_orgs": [],
         "ingest_runs": [],
         "field_history": [],
         "watched_snapshots": [],
@@ -124,7 +175,7 @@ def _empty() -> dict:
     }
 
 
-class FileStore(AssistantRecords):
+class FileStore(AssistantRecords, AccountRecords):
     def __init__(self, path: Path):
         self.path = path
 
@@ -157,16 +208,20 @@ class FileStore(AssistantRecords):
                 row["analysis"] = previous.get("analysis") or row.get("analysis")
             for field in _HISTORY_FIELDS:
                 old = previous.get(field) if previous else None
-                if previous and old != row.get(field):
+                if previous and _changed(field, old, row.get(field)):
                     data["field_history"].append(
-                        {
-                            "opportunity_id": item.id,
-                            "field": field,
-                            "old_value": old,
-                            "new_value": row.get(field),
-                            "changed_at": now,
-                        }
+                        _history_row(item.id, field, old, row.get(field), now)
                     )
+            old_docs = _doc_signature(previous)
+            new_docs = _doc_signature(row)
+            if previous and old_docs != new_docs:
+                data["field_history"].append(
+                    _history_row(item.id, "documents", old_docs, new_docs, now)
+                )
+            if previous and previous.get("created_at"):
+                row["created_at"] = previous["created_at"]
+            elif not row.get("created_at"):
+                row["created_at"] = now
             by_id[item.id] = row
         data["opportunities"] = list(by_id.values())
         self.save(data)
@@ -493,7 +548,7 @@ class FileStore(AssistantRecords):
         return found
 
 
-class SupabaseStore(AssistantRecords):
+class SupabaseStore(AssistantRecords, AccountRecords):
     """Oportunidades y estado de cuenta en Postgres. El cron y el API comparten esas tablas."""
 
     def __init__(self, client=None):
@@ -530,7 +585,7 @@ class SupabaseStore(AssistantRecords):
             row["id"]: row
             for row in (
                 self.client.table("opportunities")
-                .select("id,content_hash,deadline_at,status,budget_total_eur,analysis")
+                .select("id,content_hash,deadline_at,status,budget_total_eur,analysis,documents")
                 .in_("id", ids)
                 .execute()
                 .data
@@ -543,21 +598,18 @@ class SupabaseStore(AssistantRecords):
         for item in items:
             row = item.model_dump(mode="json")
             row.pop("raw", None)
+            row.pop("created_at", None)
             old = previous.get(item.id)
             if old and old.get("content_hash") == row.get("content_hash"):
                 row["analysis"] = old.get("analysis") or row.get("analysis")
             if old:
                 for field in _HISTORY_FIELDS:
-                    if old.get(field) != row.get(field):
-                        history.append(
-                            {
-                                "opportunity_id": item.id,
-                                "field": field,
-                                "old_value": old.get(field),
-                                "new_value": row.get(field),
-                                "changed_at": now,
-                            }
-                        )
+                    if _changed(field, old.get(field), row.get(field)):
+                        history.append(_history_row(item.id, field, old.get(field), row.get(field), now))
+                old_docs = _doc_signature(old)
+                new_docs = _doc_signature(row)
+                if old_docs != new_docs:
+                    history.append(_history_row(item.id, "documents", old_docs, new_docs, now))
             rows.append(row)
         self.client.table("opportunities").upsert(rows).execute()
         if history:

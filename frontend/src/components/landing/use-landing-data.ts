@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { api, type Stats } from "@/lib/api";
+import { profileQuery, useAccount } from "@/lib/session";
 import type { LandingSearch } from "@/components/landing/format";
 
 export type LoadState<T> =
@@ -31,6 +32,8 @@ export function useLandingData() {
   const [upcoming, setUpcoming] = useState<LoadState<LandingSearch>>(loading);
   const [vertical, setVertical] = useState<LoadState<LandingVertical>>(loading);
   const [sectorCounts, setSectorCounts] = useState<Record<string, LoadState<number>>>({});
+  const account = useAccount();
+  const profile = profileQuery(account.me?.profile ?? null, false);
 
   useEffect(() => {
     let cancel = false;
@@ -46,14 +49,14 @@ export function useLandingData() {
     }
 
     load<Stats>("/opportunities/stats", setStats);
-    load<LandingSearch>(`/opportunities?${OPEN}&limit=100`, setCalls);
-    load<LandingSearch>("/opportunities?deadline=upcoming&limit=6", setUpcoming);
+    load<LandingSearch>(`/opportunities?${OPEN}&limit=100${profile ? `&${profile}` : ""}`, setCalls);
+    load<LandingSearch>(`/opportunities?deadline=upcoming&limit=6${profile ? `&${profile}` : ""}`, setUpcoming);
     load<LandingVertical>("/vertical", setVertical);
 
     return () => {
       cancel = true;
     };
-  }, []);
+  }, [profile]);
 
   useEffect(() => {
     if (vertical.status !== "ready") return;

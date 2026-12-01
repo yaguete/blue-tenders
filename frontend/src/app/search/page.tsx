@@ -5,8 +5,10 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useId, useRef, useState } from "react";
 import { CallPreview } from "@/components/call-preview";
 import { LoadingState } from "@/components/loading-state";
+import { SaveButton, NotInterested } from "@/components/save-actions";
 import { StatBox } from "@/components/stat-box";
 import { api, type Card, type SearchResponse, type Stats } from "@/lib/api";
+import { profileQuery, useAccount } from "@/lib/session";
 import { comparePath, toggleCompare, useCompareIds } from "@/lib/compare";
 import { calendarDay, checkedAt, daysLeft, metaLine, moneyCompact, openOrUpcomingCount, shortTitle, shownBudget, when } from "@/lib/format";
 import { t } from "@/lib/i18n";
@@ -163,6 +165,10 @@ function SearchScreen() {
   const [countries, setCountries] = useState<string[] | null>(() => readCountries(params));
   const [deadlines, setDeadlines] = useState<string[]>(() => readDeadlines(params));
   const [wrappingUp, setWrappingUp] = useState(() => params.get("wrapping_up") === "1");
+  const account = useAccount();
+  const [ignoreProfile, setIgnoreProfile] = useState(false);
+  const [hidden, setHidden] = useState(0);
+  const [showHidden, setShowHidden] = useState(false);
   const [seen, setSeen] = useState(queryString);
   const selectionKey = [...selected].sort().join(",");
   const countryKey = countries === null ? "*" : [...countries].sort().join(",");
@@ -215,7 +221,9 @@ function SearchScreen() {
 
   useEffect(() => {
     const id = ++request.current;
-    const query = resultQuery(0, q, selectionKey, countryKey, deadlineKey, wrappingUp);
+    const profile = profileQuery(account.me?.profile ?? null, ignoreProfile);
+    const extra = [profile, showHidden ? "include_ineligible=true" : ""].filter(Boolean).join("&");
+    const query = resultQuery(0, q, selectionKey, countryKey, deadlineKey, wrappingUp) + (extra ? `&${extra}` : "");
     const handle = setTimeout(() => {
       setLoading(true);
       setRows([]);
@@ -228,6 +236,7 @@ function SearchScreen() {
           setCounts(body.counts);
           setFacets(body.facets);
           setSuggestion(body.suggestion);
+          setHidden(body.hidden_ineligible || 0);
           setError(null);
         })
         .catch((err: Error) => {
@@ -240,7 +249,7 @@ function SearchScreen() {
         });
     }, 200);
     return () => clearTimeout(handle);
-  }, [q, selectionKey, countryKey, deadlineKey, wrappingUp]);
+  }, [q, selectionKey, countryKey, deadlineKey, wrappingUp, account.me, ignoreProfile, showHidden]);
 
   useEffect(() => {
     api<Stats>("/opportunities/stats")
@@ -262,7 +271,7 @@ function SearchScreen() {
     const offset = rows.length;
     setLoadingMore(true);
     api<SearchResponse>(
-      `/opportunities?${resultQuery(offset, q, selectionKey, countryKey, deadlineKey, wrappingUp)}`,
+      `/opportunities?${resultQuery(offset, q, selectionKey, countryKey, deadlineKey, wrappingUp)}${profileQuery(account.me?.profile ?? null, ignoreProfile) ? `&${profileQuery(account.me?.profile ?? null, ignoreProfile)}` : ""}${showHidden ? "&include_ineligible=true" : ""}`,
     )
       .then((body) => {
         if (request.current !== id) return;
@@ -410,6 +419,21 @@ function SearchScreen() {
       </div>
       {loading && <LoadingState label={t("loading")} className="mt-6" />}
       {error && <p className="mt-6 text-sm text-status-urgent">{t("error")}</p>}
+      {!loading && hidden > 0 && !showHidden && (
+        <p className="mt-3 text-sm">
+          {t("hiddenIneligible").replace("{count}", String(hidden))}{" "}
+          <button type="button" className="cursor-pointer underline" onClick={() => setShowHidden(true)}>
+            {t("showHidden")}
+          </button>
+        </p>
+      )}
+      {account.me?.profile && (
+        <p className="mt-2 text-sm">
+          <button type="button" className="cursor-pointer underline" onClick={() => setIgnoreProfile((value) => !value)}>
+            {ignoreProfile ? t("useProfile") : t("ignoreProfile")}
+          </button>
+        </p>
+      )}
       {!loading && total != null && total > 0 && !blocked && (
         <p className="mt-6 text-sm text-muted-foreground">
           {wrappingUp || rows.length < total
@@ -771,6 +795,10 @@ function Row({ item, picking, onOpen }: { item: Card; picking: boolean; onOpen: 
         )}
         {item.why && <p className="mt-1 text-xs text-muted-foreground">{item.why}</p>}
         {item.fit && <p className="mt-2 text-sm">{item.fit.line}</p>}
+        <p className="mt-2 flex gap-3">
+          <SaveButton id={item.id} />
+          <NotInterested id={item.id} />
+        </p>
       </div>
       <div className="text-right">
         <p className={`tabular font-mono text-sm ${urgent ? "text-status-urgent" : "text-status-open"}`}>
