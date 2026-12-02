@@ -35,6 +35,7 @@ from app.keywords import keyword_words
 from app.models.opportunity import Fact, FactOrigin
 from app.models.tender import Budget, Buyer, Document, OpportunityType, Tender
 from app.sources.base import SOURCE_SUBSECTORS, Source
+from app.sources.dates import Placed, normalize_ref, organ_key, spanish_tax_id
 from app.vertical import Vertical
 
 SEARCH_URL = "https://api.ted.europa.eu/v3/notices/search"
@@ -49,6 +50,8 @@ _NOTICE_TEXT_FIELDS = [
     "buyer-name",
     "place-of-performance",
     "deadline-receipt-tender-date-lot",
+    "deadline-receipt-request-date-lot",
+    "deadline-receipt-expressions-date-lot",
     "estimated-value-proc",
     "official-language",
     "title-lot",
@@ -62,7 +65,9 @@ _NOTICE_LABELS = {
     "contract-conditions-description-lot": "Contract conditions",
     "buyer-name": "Buyer",
     "place-of-performance": "Place of performance",
-    "deadline-receipt-tender-date-lot": "Deadline",
+    "deadline-receipt-tender-date-lot": "Deadline for tenders",
+    "deadline-receipt-request-date-lot": "Deadline for requests to participate",
+    "deadline-receipt-expressions-date-lot": "Deadline for expressions of interest",
     "estimated-value-proc": "Estimated value",
     "title-lot": "Lots",
 }
@@ -80,11 +85,17 @@ FIELDS = [
     "official-language",
     "buyer-name",
     "buyer-country",
+    "buyer-identifier",
+    "internal-identifier-proc",
     "classification-cpv",
     "place-of-performance-country-proc",
     "place-of-performance-subdiv-proc",
     "deadline-receipt-tender-date-lot",
     "deadline-receipt-tender-time-lot",
+    "deadline-receipt-request-date-lot",
+    "deadline-receipt-request-time-lot",
+    "deadline-receipt-expressions-date-lot",
+    "deadline-receipt-expressions-time-lot",
     "estimated-value-proc",
     "estimated-value-cur-proc",
     "procedure-identifier",
@@ -288,27 +299,59 @@ def _documents(pdf: str | None, lot_urls) -> list[Document]:
     return documents
 
 
-def _deadline(dates, times) -> datetime | None:
-    """El plazo más temprano entre los lotes.
+# Ofertas, luego solicitudes de participación, luego manifestaciones de interés.
+# El paraguas `deadline-receipt-request` rellena las 00:00 cuando no hay hora.
+_DEADLINE_PAIRS = (
+    ("deadline-receipt-tender-date-lot", "deadline-receipt-tender-time-lot"),
+    ("deadline-receipt-request-date-lot", "deadline-receipt-request-time-lot"),
+    ("deadline-receipt-expressions-date-lot", "deadline-receipt-expressions-time-lot"),
+)
 
-    TED da la fecha y la hora en dos listas paralelas, cada una con su desfase horario.
-    Si un lote no trae hora se guarda el inicio de ese día: nunca se inventa una hora
-    posterior al plazo real.
-    """
-    dates = dates or []
-    times = times if times and len(times) == len(dates) else [None] * len(dates)
-    parsed = []
-    for d, t in zip(dates, times):
-        day = str(d)[:10]
+
+def _lot_deadlines(dates, times) -> list[Placed]:
+    """Un plazo por lote. Una hora sin zona se descarta: mezclarla con otra tumba el anuncio."""
+    if dates is None:
+        return []
+    if not isinstance(dates, list):
+        dates = [dates]
+    clocks = times if isinstance(times, list) else []
+    if len(clocks) != len(dates):
+        clocks = [None] * len(dates)
+    found = []
+    for day_value, clock in zip(dates, clocks):
+        if not day_value:
+            continue
+        text = str(day_value)
+        day = text[:10]
         try:
-            if t:
-                parsed.append(datetime.fromisoformat(f"{day}T{t}"))
+            if clock:
+                at = datetime.fromisoformat(f"{day}T{clock}")
+                if at.tzinfo is None:
+                    continue
+                found.append(Placed(at, date.fromisoformat(day), True))
             else:
-                offset = str(d)[10:] or "Z"
-                parsed.append(datetime.fromisoformat(f"{day}T00:00:00{offset}"))
+                offset = text[10:] or "Z"
+                at = datetime.fromisoformat(f"{day}T00:00:00{offset}")
+                if at.tzinfo is None:
+                    continue
+                found.append(Placed(at, date.fromisoformat(day), False))
         except ValueError:
             continue
-    return min(parsed) if parsed else None
+    return found
+
+
+def _deadline(raw: dict) -> Placed | None:
+    """El primer par que traiga fechas, y dentro de él el lote que cierra antes.
+
+    `has_time` es verdadero si algún lote de ese par trae hora.
+    """
+    for dates_field, times_field in _DEADLINE_PAIRS:
+        lots = _lot_deadlines(raw.get(dates_field), raw.get(times_field))
+        if not lots:
+            continue
+        winner = min(lots, key=lambda lot: lot.at)
+        return Placed(winner.at, winner.day, any(lot.has_time for lot in lots))
+    return None
 
 
 def _award_eur(raw: dict) -> float | None:
@@ -423,13 +466,25 @@ def _winners(raw: dict, lang3: str | None) -> list[dict]:
     return rows
 
 
-def _type(notice_type: str | None) -> OpportunityType:
-    kind = (notice_type or "").split("-")[0]
-    if kind == "pin":
-        return OpportunityType.prior_information_notice
-    if kind == "can":
-        return OpportunityType.award
-    return OpportunityType.tender
+def _classify(notice_type: str | None) -> tuple[OpportunityType, bool] | None:
+    """Tipo y si se lista. None: el tipo no es una convocatoria y se descarta.
+
+    `pin-cfc` es la convocatoria (el PIN se usa como call). `veat` anuncia una
+    adjudicación sin concurso. `qu-sy` es un sistema de calificación, sin plazo.
+    """
+    full = (notice_type or "").strip().lower()
+    if not full:
+        return OpportunityType.tender, True
+    kind = full.split("-")[0]
+    if full.startswith("pin-cfc") or kind in {"cn", "subco"}:
+        return OpportunityType.tender, True
+    if kind == "pin" or full == "pmc":
+        return OpportunityType.prior_information_notice, True
+    if kind == "can" or full == "veat":
+        return OpportunityType.award, True
+    if full == "qu-sy" or kind == "qu":
+        return OpportunityType.tender, False
+    return None
 
 
 def _budget(raw: dict) -> Budget | None:
@@ -504,6 +559,16 @@ class TedSource(Source):
     def __init__(self, notice_types: tuple[str, ...] | None = None, include_cpv: bool = True):
         self.notice_types = notice_types
         self.include_cpv = include_cpv
+
+    def fetch_numbers(self, numbers: list[str]) -> Iterable[dict]:
+        """Vuelve a pedir, por número de publicación, las fichas que ya están guardadas."""
+        wanted = [number for number in numbers if number]
+        if not wanted:
+            return
+        with httpx.Client(timeout=30) as client:
+            for start in range(0, len(wanted), 100):
+                chunk = " ".join(wanted[start : start + 100])
+                yield from _pages(client, f"publication-number IN ({chunk})")
 
     def fetch(self, since: date, vertical: Vertical) -> Iterable[dict]:
         by_text = {
@@ -581,29 +646,38 @@ class TedSource(Source):
                 Fact(field="contract_end_at", value=contract_end, origin=FactOrigin.source, confidence=0.9)
             )
         procedure = _first(raw.get("procedure-identifier"))
+        classified = _classify(_first(raw.get("notice-type")))
+        if classified is None:
+            raise ValueError(f"anuncio de TED {ext} de tipo {_first(raw.get('notice-type')) or 'vacío'}: no es una convocatoria")
+        notice_type, listed = classified
+        deadline = _deadline(raw)
+        buyer_id = organ_key(spanish_tax_id(raw.get("buyer-identifier")))
+        internal = _first(raw.get("internal-identifier-proc"))
+        spain = (_first(raw.get("buyer-country")) or "") == "ESP" and internal
+        dedupe = f"ES:{normalize_ref(internal)}" if spain else procedure
         return Tender(
             id=Tender.make_id(self.id, ext),
             source_id=self.id,
             external_id=ext,
             url=html or f"https://ted.europa.eu/en/notice/-/detail/{ext}",
-            type=_type(_first(raw.get("notice-type"))),
+            type=notice_type,
+            listed=listed,
             call_id=procedure,
             facts=facts,
             title=title,
             title_en=title_en,
             description=_in_language(raw.get("description-proc"), lang3),
-            buyer=Buyer(name=buyer_name, country=buyer_country) if buyer_name else None,
+            buyer=Buyer(name=buyer_name, country=buyer_country, identifier=buyer_id) if buyer_name else None,
             country=place_country or buyer_country,
             region=_first(raw.get("place-of-performance-subdiv-proc")),
             cpv=_unique(raw.get("classification-cpv")),
             budget=_budget(raw),
             published_at=date.fromisoformat(published[:10]) if published else None,
-            deadline_at=_deadline(
-                raw.get("deadline-receipt-tender-date-lot"),
-                raw.get("deadline-receipt-tender-time-lot"),
-            ),
+            deadline_at=deadline.at if deadline else None,
+            deadline_day=deadline.day if deadline else None,
+            deadline_has_time=deadline.has_time if deadline else None,
             language=_LANG_A3_TO_A2.get(lang3 or ""),
             documents=_documents(pdf, raw.get("document-url-lot")),
-            dedupe_key=procedure,
+            dedupe_key=dedupe,
             raw=raw,
         )

@@ -7,7 +7,7 @@ import { LoadingState } from "@/components/loading-state";
 import { SaveButton, NotInterested } from "@/components/save-actions";
 import { api } from "@/lib/api";
 import { addCompare, comparePath, useCompareIds } from "@/lib/compare";
-import { calendarDay, money, shortTitle, shownBudget, when } from "@/lib/format";
+import { calendarDay, deadlineText, money, shortTitle, shownBudget, when } from "@/lib/format";
 import { t } from "@/lib/i18n";
 
 type Block = {
@@ -132,6 +132,8 @@ type Detail = {
   programme_id: string | null;
   funder_id: string | null;
   deadline_at: string | null;
+  deadline_day?: string | null;
+  deadline_has_time?: boolean | null;
   published_at?: string | null;
   budget_total_eur: number | null;
   budget: { amount: number | null; currency: string | null; amount_eur: number | null } | null;
@@ -209,11 +211,13 @@ export default function OpportunityPage() {
   const starred = topic && item.budget_total_eur != null;
   const files = item.documents.filter((doc) => isFile(doc, item.url));
   const deadlineValue =
-    closed && item.deadline_at
-      ? `${t("closedLabel")} · ${day(item.deadline_at)}`
+    closed && (item.deadline_at || item.deadline_day)
+      ? `${t("closedLabel")} · ${deadlineText(item)}`
       : closed
         ? t("closedLabel")
-        : when(item.deadline_at);
+        : item.deadline_at || item.deadline_day
+          ? deadlineText(item)
+          : t("noDeadline");
   const callLine = callHeading(item);
   const englishHeading = shortTitle(item.title, item.title_en);
   const heading = original ? item.title : englishHeading;
@@ -1031,10 +1035,6 @@ function factNumber(item: Detail, field: string): number | null {
 function factText(item: Detail, field: string): string | null {
   const fact = item.facts.find((row) => row.field === field);
   return typeof fact?.value === "string" && fact.value ? fact.value : null;
-}
-
-function day(iso: string): string {
-  return new Intl.DateTimeFormat("en", { dateStyle: "medium" }).format(new Date(iso));
 }
 
 function callHeading(item: Detail): string | null {

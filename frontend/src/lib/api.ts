@@ -11,6 +11,9 @@ export type Card = {
   programme_id: string | null;
   country: string | null;
   deadline_at: string | null;
+  deadline_day?: string | null;
+  deadline_has_time?: boolean | null;
+  opens_at?: string | null;
   published_at?: string | null;
   budget_total_eur: number | null;
   budget_amount?: number | null;
@@ -30,6 +33,7 @@ export type Stats = {
   open: number;
   closing_soon: number;
   upcoming: number;
+  undated?: number;
   closed: number;
   sources: number;
   checked_at: string | null;

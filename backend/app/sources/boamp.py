@@ -8,28 +8,120 @@ y se cuenta en `skipped_eu`.
 """
 
 import json
+import re
 from collections.abc import Iterable
-from datetime import date, datetime
+from datetime import date
 
 import httpx
 
 from app.models.opportunity import Buyer, Document, NoticeKind, Opportunity, OpportunityType
 from app.sources.base import SOURCE_SUBSECTORS, Source
+from app.sources.dates import place
 from app.sources.terms import search_pairs
 from app.vertical import Vertical
 
 SEARCH_URL = "https://www.boamp.fr/api/explore/v2.1/catalog/datasets/boamp/records"
-_KEEP = {"APPEL_OFFRE", "RECTIFICATIF", "PRE-INFORMATION", "PERIODIQUE"}
+# Se piden también los cambios y las anulaciones, pero no crean ficha.
+_FETCH = {"APPEL_OFFRE", "PRE-INFORMATION", "PERIODIQUE", "RECTIFICATIF", "ANNULATION"}
+_CREATE = {"APPEL_OFFRE", "PRE-INFORMATION", "PERIODIQUE"}
 _PAGE = 100
+_ZONE = "Europe/Paris"
 
 
 def boamp_decision(raw: dict) -> str:
-    """`keep`, `eu` (ya va a TED) o `skip` (adjudicación u otro aviso)."""
+    """`keep`, `patch`, `cancel`, `eu` (ya va a TED) o `skip`."""
     if raw.get("famille") == "JOUE":
         return "eu"
-    if raw.get("nature") not in _KEEP:
+    nature = raw.get("nature")
+    etat = raw.get("etat")
+    if nature == "ANNULATION" or etat == "ANNULATION":
+        return "cancel"
+    if nature == "RECTIFICATIF":
+        return "patch"
+    if nature not in _CREATE:
         return "skip"
     return "keep"
+
+
+def _linked(raw: dict) -> str | None:
+    """Idweb del aviso original. En un aviso inicial es el propio id."""
+    linked = raw.get("annonce_lie")
+    if isinstance(linked, list) and linked:
+        return str(linked[0])
+    if isinstance(linked, str) and linked.strip():
+        return linked.strip()
+    return None
+
+
+def _root_id(raw: dict) -> str:
+    return _linked(raw) or str(raw.get("idweb") or "")
+
+
+def _blob(raw: dict) -> dict:
+    blob = raw.get("donnees")
+    if isinstance(blob, str):
+        try:
+            blob = json.loads(blob)
+        except json.JSONDecodeError:
+            return {}
+    return blob if isinstance(blob, dict) else {}
+
+
+_OFFSET = re.compile(r"(?:Z|[+-]\d{2}:?\d{2})$", re.IGNORECASE)
+
+
+def _paris_clock(value) -> object | None:
+    """El reloj escrito, en París. En los formularios nacionales el desfase no vale."""
+    if not value:
+        return None
+    text = _OFFSET.sub("", str(value).strip())
+    return place(text, _ZONE)
+
+
+def _walk_dates(node, found: dict) -> None:
+    if isinstance(node, dict):
+        if node.get("dateReceptionOffres") and "reception" not in found:
+            found["reception"] = node["dateReceptionOffres"]
+        delays = node.get("delais")
+        if isinstance(delays, dict) and delays.get("receptionOffres") and "mapa" not in found:
+            found["mapa"] = delays["receptionOffres"]
+        if node.get("rubDelais") == "ReceptionOffres" and node.get("lireDate"):
+            found["lire"] = node["lireDate"]
+        for value in node.values():
+            _walk_dates(value, found)
+    elif isinstance(node, list):
+        for item in node:
+            _walk_dates(item, found)
+
+
+def _placed_deadline(raw: dict):
+    """FNSimple, luego MAPA, luego `datelimitereponse`. Siempre en hora de París."""
+    found: dict = {}
+    _walk_dates(_blob(raw), found)
+    for key in ("reception", "mapa"):
+        placed = _paris_clock(found.get(key))
+        if placed is not None:
+            return placed
+    return _paris_clock(raw.get("datelimitereponse"))
+
+
+def rectificatif_patch(raw: dict) -> dict | None:
+    """Plazo nuevo del original. Sin `lireDate` o sin aviso enlazado, no hay nada que mover."""
+    if boamp_decision(raw) != "patch":
+        return None
+    root = _linked(raw)
+    found: dict = {}
+    _walk_dates(_blob(raw), found)
+    moved = _paris_clock(found.get("lire"))
+    if not root or moved is None:
+        return None
+    return {
+        "id": Opportunity.make_id("boamp", root),
+        "dateparution": str(raw.get("dateparution") or ""),
+        "deadline_at": moved.at.isoformat(),
+        "deadline_day": moved.day.isoformat(),
+        "deadline_has_time": moved.has_time,
+    }
 
 
 def notice_body(raw: dict) -> dict:
@@ -92,7 +184,7 @@ def _documents(raw: dict, body: dict) -> list[Document]:
 
 def _where(since: date, term: str) -> str:
     safe = term.replace('"', " ").strip()
-    natures = ", ".join(f'"{nature}"' for nature in sorted(_KEEP))
+    natures = ", ".join(f'"{nature}"' for nature in sorted(_FETCH))
     return (
         f"dateparution >= date'{since.isoformat()}' "
         f"AND nature in ({natures}) "
@@ -112,6 +204,8 @@ class BoampSource(Source):
                 "BOAMP: el vertical no tiene search_terms.boamp; no se baja el archivo entero."
             )
         self.skipped_eu = 0
+        self.patches: list[dict] = []
+        self.closures: list[str] = []
         seen: dict[str, dict] = {}
         with httpx.Client(timeout=40, headers={"User-Agent": "blue-tender/1.0"}) as client:
             for subsector, term in pairs:
@@ -127,6 +221,16 @@ class BoampSource(Source):
                     for row in rows:
                         decision = boamp_decision(row)
                         ident = str(row.get("idweb") or "")
+                        if decision == "cancel":
+                            root = _root_id(row)
+                            if root:
+                                self.closures.append(Opportunity.make_id(self.id, root))
+                            continue
+                        if decision == "patch":
+                            patch = rectificatif_patch(row)
+                            if patch:
+                                self.patches.append(patch)
+                            continue
                         if decision == "skip" or not ident:
                             continue
                         if ident in seen:
@@ -143,27 +247,20 @@ class BoampSource(Source):
                     offset += _PAGE
                     if not rows or offset >= total:
                         break
-        yield from seen.values()
+        rows = list(seen.values())
+        rows.sort(key=lambda row: (str(row.get("etat") or "") == "RECTIFICATIF", str(row.get("dateparution") or "")))
+        yield from rows
 
     def to_tender(self, raw: dict) -> Opportunity:
         ident = str(raw.get("idweb") or raw.get("filename") or "")
         title = raw.get("objet") or raw.get("nomacheteur")
         if not ident or not title:
             raise ValueError("anuncio BOAMP sin id o sin objeto")
-        end = raw.get("datelimitereponse")
-        deadline = None
-        if end:
-            try:
-                deadline = datetime.fromisoformat(str(end))
-            except ValueError:
-                deadline = None
+        deadline = _placed_deadline(raw)
         published = str(raw.get("dateparution") or "")[:10]
-        notice = NoticeKind.pin if raw.get("nature") == "PRE-INFORMATION" else None
-        kind = (
-            OpportunityType.prior_information_notice
-            if raw.get("nature") == "PRE-INFORMATION"
-            else OpportunityType.tender
-        )
+        indicative = raw.get("nature") in {"PRE-INFORMATION", "PERIODIQUE"}
+        notice = NoticeKind.pin if indicative else None
+        kind = OpportunityType.prior_information_notice if indicative else OpportunityType.tender
         buyer = raw.get("nomacheteur")
         folder = raw.get("contractfolderid")
         body = notice_body(raw)
@@ -181,7 +278,9 @@ class BoampSource(Source):
             country="FR",
             language="fr",
             published_at=date.fromisoformat(published) if published else None,
-            deadline_at=deadline,
-            dedupe_key=str(folder) if folder else None,
+            deadline_at=deadline.at if deadline else None,
+            deadline_day=deadline.day if deadline else None,
+            deadline_has_time=deadline.has_time if deadline else None,
+            dedupe_key=f"boamp:{_root_id(raw)}" if _root_id(raw) else (str(folder) if folder else None),
             raw=raw,
         )

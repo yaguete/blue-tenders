@@ -17,6 +17,8 @@
   "deadlineClosing": "Closing within 60 days",
   "deadlineClosed": "Closed",
   "deadlineUpcoming": "Upcoming",
+  "deadlineUndated": "No deadline published",
+  "noDeadline": "No deadline published",
   "selectAll": "Select all",
   "compare": "Compare",
   "close": "Close",

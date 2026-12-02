@@ -38,11 +38,47 @@ export function calendarDay(iso: string | null | undefined): string {
   return new Intl.DateTimeFormat("en", { dateStyle: "medium" }).format(new Date(year, month - 1, day));
 }
 
-export function openOrUpcomingCount(stats: { open: number; closing_soon: number; upcoming?: number }): number {
-  return stats.open + stats.closing_soon + (stats.upcoming ?? 0);
+export function openOrUpcomingCount(stats: { open: number; upcoming?: number }): number {
+  return stats.open + (stats.upcoming ?? 0);
 }
 
-export const openOrUpcomingHref = "/search?deadline=open&deadline=closing_soon&deadline=upcoming";
+export const openOrUpcomingHref = "/search?deadline=open&deadline=upcoming";
+
+export type Dated = {
+  deadline_at?: string | null;
+  deadline_day?: string | null;
+  deadline_has_time?: boolean | null;
+};
+
+/** The clock only when the source published one. A bare date uses `deadline_day`. */
+export function deadlineText(item: Dated | null | undefined): string {
+  if (!item) return "No date published";
+  if (item.deadline_has_time === false) return calendarDay(item.deadline_day || item.deadline_at);
+  if (item.deadline_at) return when(item.deadline_at);
+  if (item.deadline_day) return calendarDay(item.deadline_day);
+  return "No date published";
+}
+
+/** Days until the deadline day, inclusive of that day when the source gave no clock. */
+export function daysUntilDeadline(item: Dated | null | undefined): number | null {
+  if (!item) return null;
+  if (item.deadline_has_time === false && (item.deadline_day || item.deadline_at)) {
+    return daysUntilCalendarDay(item.deadline_day || item.deadline_at || "");
+  }
+  if (!item.deadline_at) return item.deadline_day ? daysUntilCalendarDay(item.deadline_day) : null;
+  const ms = new Date(item.deadline_at).getTime() - Date.now();
+  if (Number.isNaN(ms)) return null;
+  return Math.ceil(ms / 86_400_000);
+}
+
+function daysUntilCalendarDay(iso: string): number | null {
+  const [year, month, day] = iso.slice(0, 10).split("-").map(Number);
+  if (!year || !month || !day) return null;
+  const target = Date.UTC(year, month - 1, day);
+  const now = new Date();
+  const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  return Math.round((target - today) / 86_400_000);
+}
 
 export function when(iso: string | null | undefined): string {
   if (!iso) return "No date published";
@@ -94,10 +130,9 @@ export function checkedAt(iso: string): string {
   return t(key).replace("{count}", String(days));
 }
 
-export function daysLeft(iso: string | null | undefined): string | null {
-  if (!iso) return null;
-  const ms = new Date(iso).getTime() - Date.now();
-  const days = Math.ceil(ms / 86_400_000);
+export function daysLeft(iso: string | null | undefined, item?: Dated | null): string | null {
+  const days = item ? daysUntilDeadline({ ...item, deadline_at: item.deadline_at ?? iso }) : daysUntilDeadline({ deadline_at: iso });
+  if (days == null) return null;
   if (days < 0) return "Closed";
   if (days === 0) return "Closes today";
   return `Closes in ${days} days`;

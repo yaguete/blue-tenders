@@ -131,6 +131,7 @@ def test_eu_ft_keeps_two_deadlines_and_a_cascade_apart_from_a_grant():
             "type": ["1"],
             "typesOfAction": ["HORIZON-RIA"],
             "frameworkProgramme": ["Horizon Europe"],
+            "deadlineModel": ["two-stage"],
             "deadlineDate": ["2026-04-01T17:00:00+0000", "2026-09-01T17:00:00+0000"],
             "descriptionByte": ["<p>Offshore wind demonstration.</p>"],
         }

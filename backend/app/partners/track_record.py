@@ -411,7 +411,7 @@ def _refresh(store) -> None:
 
 def _cache_key(store):
     if isinstance(store, FileStore):
-        return ("file", _mtime(store.partners_path()), _mtime(store.path))
+        return ("file", str(store.path), _mtime(store.partners_path()), _mtime(store.path))
     return ("remote", _cache_token(store), _remote_stamp(store))
 
 

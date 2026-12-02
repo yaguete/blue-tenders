@@ -9,6 +9,7 @@ del endpoint). Sin `DOFFIN_API_KEY` se usa la API interna de la web.
 import time
 from collections.abc import Iterable
 from datetime import date, datetime
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -19,6 +20,8 @@ from app.sources.terms import search_pairs
 from app.vertical import Vertical
 
 PUBLIC_URL = "https://api.doffin.no/public/v2/search"
+DETAIL_URL = "https://api.doffin.no/webclient/api/v2/notices-api/notices/{}"
+_ZONE = ZoneInfo("Europe/Oslo")
 INTERNAL_URL = "https://api.doffin.no/webclient/api/v2/search-api/search"
 _NOTICE_TYPES = ("COMPETITION", "ANNOUNCEMENT_OF_COMPETITION", "PRE_ANNOUNCEMENT")
 _RESULTS = {
@@ -88,9 +91,10 @@ def _when(value: str | None) -> datetime | None:
         return None
     text = str(value).replace("Z", "+00:00")
     try:
-        return datetime.fromisoformat(text)
+        parsed = datetime.fromisoformat(text)
     except ValueError:
         return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=_ZONE)
 
 
 class DoffinSource(Source):
@@ -195,5 +199,29 @@ class DoffinSource(Source):
             budget=budget,
             published_at=date.fromisoformat(published) if published else None,
             deadline_at=_when(raw.get("deadline")),
+            deadline_day=(
+                _when(raw.get("deadline")).astimezone(_ZONE).date() if _when(raw.get("deadline")) else None
+            ),
+            deadline_has_time=True if raw.get("deadline") else None,
+            dedupe_key=str(raw.get("procedureId")) if raw.get("procedureId") else None,
             raw=raw,
         )
+
+    def attach_dedupe_keys(self, tenders: list[Opportunity]) -> None:
+        """El listado no trae `procedureId`. Solo se pide el detalle de lo que pasó el prefiltro."""
+        missing = [item for item in tenders if not item.dedupe_key]
+        if not missing:
+            return
+        headers = {"User-Agent": "blue-tender/1.0", "Accept": "application/json"}
+        with httpx.Client(timeout=40, headers=headers) as client:
+            for item in missing:
+                try:
+                    response = client.get(DETAIL_URL.format(item.external_id))
+                    response.raise_for_status()
+                    payload = response.json()
+                except (httpx.HTTPError, ValueError) as exc:
+                    print(f"[doffin] sin procedureId para {item.external_id}: {exc}")
+                    continue
+                procedure = payload.get("procedureId") if isinstance(payload, dict) else None
+                if procedure:
+                    item.dedupe_key = str(procedure)

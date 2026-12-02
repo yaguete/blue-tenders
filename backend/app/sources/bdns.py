@@ -24,6 +24,7 @@ from app.models.opportunity import (
     OpportunityType,
 )
 from app.sources.base import SOURCE_SUBSECTORS, Source
+from app.sources.dates import place
 from app.sources.terms import search_pairs
 from app.vertical import Vertical
 
@@ -152,7 +153,9 @@ class BdnsSource(Source):
             country="ES",
             language="es",
             published_at=published,
-            deadline_at=deadline,
+            deadline_at=deadline.at if deadline else None,
+            deadline_day=deadline.day if deadline else None,
+            deadline_has_time=deadline.has_time if deadline else None,
             budget=Budget(amount=amount_f, currency="EUR", amount_eur=amount_f) if amount_f else None,
             budget_total_eur=amount_f,
             eligible_entity_types=[str(item) for item in entities],
@@ -162,14 +165,15 @@ class BdnsSource(Source):
         )
 
 
-def _deadline(raw: dict) -> datetime | None:
+def _deadline(raw: dict):
     day = _parse_date(raw.get("fechaFinSolicitud") or raw.get("fechaFin") or raw.get("fechaCierre"))
     if day is None:
         return None
     found = _TIME.search(str(raw.get("textFin") or ""))
     if not found:
-        return datetime(day.year, day.month, day.day)
-    return datetime(day.year, day.month, day.day, int(found.group(1)), int(found.group(2)))
+        return place(day, "Europe/Madrid", has_time=False)
+    clock = f"{day.isoformat()}T{int(found.group(1)):02d}:{int(found.group(2)):02d}:00"
+    return place(clock, "Europe/Madrid", has_time=True)
 
 
 def _documents(raw: dict) -> list[Document]:

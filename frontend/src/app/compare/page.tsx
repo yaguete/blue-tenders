@@ -6,7 +6,7 @@ import { Suspense, useEffect, useState } from "react";
 import { LoadingState } from "@/components/loading-state";
 import { api } from "@/lib/api";
 import { replaceCompare } from "@/lib/compare";
-import { shortTitle, shownBudget, when } from "@/lib/format";
+import { deadlineText, shortTitle, shownBudget } from "@/lib/format";
 import { t } from "@/lib/i18n";
 
 type Row = {
@@ -14,6 +14,8 @@ type Row = {
   title: string;
   title_en: string | null;
   deadline_at: string | null;
+  deadline_day?: string | null;
+  deadline_has_time?: boolean | null;
   budget_total_eur: number | null;
   budget: { amount: number | null; currency: string | null } | null;
   amount_max_eur: number | null;
@@ -84,7 +86,7 @@ function CompareInner() {
   if (rows.length < 2) return <LoadingState label={t("loading")} />;
 
   const fields: [string, (row: Row) => string][] = [
-    ["Deadline", (row) => when(row.deadline_at)],
+    ["Deadline", (row) => deadlineText(row)],
     ["Budget", (row) => shownBudget(row.budget_total_eur || row.amount_max_eur, row.budget?.amount, row.budget?.currency)],
     ["Kind", (row) => row.kind || "—"],
     ["Programme", (row) => row.programme_id || "—"],

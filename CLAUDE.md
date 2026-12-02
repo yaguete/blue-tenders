@@ -33,6 +33,7 @@ Sin `SUPABASE_URL`, la API lee y escribe `backend/data/opportunities.json`.
 - Lo que TED encuentra por texto completo viaja en `raw["_source_subsectors"]`. El prefiltro lo deja pasar y el clasificador lo usa con confianza 0,4 si el título no nombra el sector.
 - `Tender` es un alias de `Opportunity`. El campo `type` se mantiene; `kind` y `notice` se derivan de él.
 - El historial de la ficha no sale de `load()`: CORDIS y las adjudicaciones de TED tienen su propia lectura, en el JSON local y en Supabase.
+- `closing_soon` es un subconjunto de `open`, no un grupo aparte. El total de abiertas es `open`; no se suma `open + closing_soon`.
 
 ## Calidad de los datos
 

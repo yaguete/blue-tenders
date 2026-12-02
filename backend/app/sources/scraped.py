@@ -29,7 +29,7 @@ from app.models.opportunity import (
 )
 from app.settings import settings
 from app.sources.base import Source
-from app.sources.dates import parse_when
+from app.sources.dates import parse_placed, parse_when
 from app.vertical import Vertical
 
 USER_AGENT = "blue-tender/1.0 (official-call index)"
@@ -215,7 +215,8 @@ class ScrapedSource(Source):
         timezone = str(self.spec.get("timezone") or "UTC")
         formats = list(self.spec.get("dates") or [])
         deadline_text = raw.get("deadline_text")
-        deadline = parse_when(deadline_text, language, formats, timezone)
+        placed = parse_placed(deadline_text, language, formats, timezone)
+        deadline = placed.at if placed else None
         amount_text = raw.get("amount_text")
         amount, currency = parse_amount(amount_text)
         budget = None
@@ -289,6 +290,8 @@ class ScrapedSource(Source):
             budget=budget,
             published_at=published.date() if published else None,
             deadline_at=deadline,
+            deadline_day=placed.day if placed else None,
+            deadline_has_time=placed.has_time if placed else None,
             documents=[Document(url=link, name="Official page", kind="html", access="fetch")],
             facts=facts,
             raw=payload,

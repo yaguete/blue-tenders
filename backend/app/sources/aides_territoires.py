@@ -169,6 +169,7 @@ class AidesTerritoiresSource(Source):
             raise ValueError(
                 "Aides-territoires: el vertical no tiene search_terms; no se baja el catálogo entero."
             )
+        self.closures: list[str] = []
         key = settings.aides_territoires_api_key
         if not key:
             raise RuntimeError("Aides-territoires: falta AIDES_TERRITOIRES_API_KEY")
@@ -186,6 +187,9 @@ class AidesTerritoiresSource(Source):
             for _subsector, term in pairs:
                 for row in _pages(client, term, unfiltered):
                     if row.get("is_live") is False:
+                        ident = str(row.get("id") or "")
+                        if ident:
+                            self.closures.append(Opportunity.make_id(self.id, ident))
                         continue
                     ident = str(row.get("id") or "")
                     if not ident or ident in seen:
@@ -207,6 +211,8 @@ class AidesTerritoiresSource(Source):
         types = [str(item) for item in raw.get("aid_types") or [] if item]
         kind = aid_kind(types)
         deadline = _when(raw.get("submission_deadline"))
+        bare_day = str(raw.get("submission_deadline") or "").strip()
+        date_only = len(bare_day) == 10
         page = raw.get("origin_url") if isinstance(raw.get("origin_url"), str) else ""
         if not page.startswith("http"):
             page = _catalogue_url(raw)
@@ -231,9 +237,14 @@ class AidesTerritoiresSource(Source):
             published_at=_published(raw.get("date_created")),
             opens_at=_when(raw.get("start_date")),
             deadline_at=deadline,
-            # El listado ya es solo lo vivo. Sin plazo no se inventa una fecha, y no se cierra
-            # a los 90 días: la ficha sigue publicada en el catálogo.
-            deadline_model=DeadlineModel.continuous if deadline is None else DeadlineModel.single,
+            deadline_day=deadline.date() if deadline else None,
+            deadline_has_time=False if deadline and date_only else (True if deadline else None),
+            # Solo una ayuda que el catálogo declara permanente se queda abierta sin fecha.
+            deadline_model=(
+                DeadlineModel.continuous
+                if deadline is None and str(raw.get("recurrence") or "") == "Permanente"
+                else DeadlineModel.single
+            ),
             cofunding_min=low,
             cofunding_max=high,
             eligible_entity_types=[str(item) for item in audiences if item],

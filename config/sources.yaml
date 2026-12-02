@@ -1,5 +1,7 @@
 # Quién gana cuando dos fuentes traen el mismo expediente o el mismo ocid.
 # Un número más alto se queda. Sin clave compartida no se descarta nada.
+# La zona etiqueta un plazo que llega sin desfase. TED trae el suyo en cada fecha.
+# eu-ft publica medianoche UTC: el día es el de ese instante, no el de Bruselas.
 priority:
   ted: 100
   eu-ft: 90
@@ -16,3 +18,17 @@ priority:
   aides-territoires: 40
   boe: 20
   curated: 10
+
+timezone:
+  placsp: Europe/Madrid
+  placsp-regional: Europe/Madrid
+  placsp-consultas: Europe/Madrid
+  bdns: Europe/Madrid
+  boe: Europe/Madrid
+  boamp: Europe/Paris
+  aides-territoires: Europe/Paris
+  tenderned: Europe/Amsterdam
+  doffin: Europe/Oslo
+  fts: UTC
+  contracts-finder: UTC
+  eu-ft: UTC

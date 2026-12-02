@@ -27,7 +27,15 @@ export function landingMoney(eur: number | null | undefined, maxEur: number | nu
   return money(amount);
 }
 
-function calendarDaysUntil(iso: string): number | null {
+function calendarDaysUntil(iso: string, dateOnly = false): number | null {
+  if (dateOnly) {
+    const [year, month, day] = iso.slice(0, 10).split("-").map(Number);
+    if (!year || !month || !day) return null;
+    const now = new Date();
+    const target = Date.UTC(year, month - 1, day);
+    const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+    return Math.round((target - today) / 86_400_000);
+  }
   const deadline = new Date(iso);
   if (Number.isNaN(deadline.getTime())) return null;
   const now = new Date();
@@ -36,9 +44,14 @@ function calendarDaysUntil(iso: string): number | null {
 }
 
 /** Calendar days, not a ceil of the remaining milliseconds. Today stays "today". */
-export function landingDeadline(iso: string | null | undefined): { label: string | null; urgent: boolean } {
-  if (!iso) return { label: null, urgent: false };
-  const days = calendarDaysUntil(iso);
+export function landingDeadline(
+  iso: string | null | undefined,
+  day?: string | null,
+  hasTime?: boolean | null,
+): { label: string | null; urgent: boolean } {
+  const source = hasTime === false ? day || iso : iso;
+  if (!source) return { label: null, urgent: false };
+  const days = calendarDaysUntil(source, hasTime === false);
   if (days == null) return { label: null, urgent: false };
   if (days < 0) return { label: t("landingClosed"), urgent: false };
   if (days === 0) return { label: t("landingClosesToday"), urgent: true };
@@ -82,7 +95,10 @@ export function landingShowcase(items: LandingCall[]): LandingCall[] {
   const seen = new Set<string>();
   const picked: LandingCall[] = [];
   for (const item of items) {
-    if (item.deadline_at) {
+    if (item.deadline_has_time === false && (item.deadline_day || item.deadline_at)) {
+      const days = calendarDaysUntil(item.deadline_day || item.deadline_at || "", true);
+      if (days != null && days < 0) continue;
+    } else if (item.deadline_at) {
       const at = new Date(item.deadline_at).getTime();
       if (!Number.isNaN(at) && at < now) continue;
     }

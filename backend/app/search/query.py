@@ -6,6 +6,7 @@ from functools import lru_cache
 
 from app.keywords import keyword_words, plain, tokens
 from app.models.opportunity import NoticeKind, Opportunity, OpportunityStatus, compute_status
+from app.sources.dates import calendar_deadline, days_until, madrid_today
 
 # «Se cierra pronto» son 60 días: dos meses justos, contados en días como el resto de plazos.
 CLOSING_SOON_DAYS = 60
@@ -53,7 +54,7 @@ def search_opportunities(
     filters: SearchFilters,
     today: date | None = None,
 ) -> dict:
-    today = today or date.today()
+    today = madrid_today(today)
     fresh = []
     for item in items:
         if not item.searchable():
@@ -74,6 +75,8 @@ def search_opportunities(
     for item in in_deadlines:
         bucket = deadline_bucket(item, today)
         deadline_counts[bucket] = deadline_counts.get(bucket, 0) + 1
+        if bucket == "open" and closing_soon(item, today):
+            deadline_counts["closing_soon"] = deadline_counts.get("closing_soon", 0) + 1
     if filters.q:
         matched.sort(key=lambda item: (-_score(item, filters.q or ""), item.id))
     else:
@@ -470,34 +473,57 @@ def _match(item: Opportunity, filters: SearchFilters, today: date) -> bool:
     if filters.trl is not None and not _trl(item, filters.trl, filters):
         return False
     if filters.closing_within_days is not None:
-        if item.deadline_at is None:
+        left = days_until(item, today)
+        if left is None:
             return not filters.exclude_unknown
-        horizon = datetime.combine(
-            today + timedelta(days=filters.closing_within_days),
-            datetime.max.time(),
-            tzinfo=item.deadline_at.tzinfo or UTC,
-        )
-        if item.deadline_at > horizon:
+        if left > filters.closing_within_days:
             return False
-    return not filters.deadline or deadline_bucket(item, today) in filters.deadline
+    return _deadline_selected(item, filters, today)
+
+
+def _deadline_selected(item: Opportunity, filters: SearchFilters, today: date) -> bool:
+    """`open` son todas las abiertas. `closing_soon` es el subconjunto que cierra en 60 días.
+
+    Si el filtro pide `closing_soon`, la parte abierta se queda solo con ese subconjunto,
+    esté marcado `open` o no. El resto de estados se suman.
+    """
+    if not filters.deadline:
+        return True
+    bucket = deadline_bucket(item, today)
+    wanted = set(filters.deadline)
+    if bucket == "open":
+        if "closing_soon" in wanted:
+            return closing_soon(item, today)
+        return "open" in wanted
+    return bucket in wanted
+
+
+def closing_soon(item: Opportunity, today: date) -> bool:
+    """Una abierta cuyo día de plazo cae dentro de 60 días, hoy incluido."""
+    if deadline_bucket(item, today) != "open":
+        return False
+    day = calendar_deadline(item)
+    return day is not None and today <= day <= today + timedelta(days=CLOSING_SOON_DAYS)
 
 
 def deadline_bucket(item: Opportunity, today: date) -> str:
-    """Una convocatoria está en un solo grupo.
+    """Un estado por ficha: open, upcoming, undated o closed.
 
-    La información previa (PIN, consulta, página vigilada) es «upcoming» mientras
-    siga abierta: aún no es una convocatoria con plazo. Si ya se cerró, sale de ahí.
-    El resto se decide por la fecha. Lo que se abre más adelante y cierra dentro de
-    60 días cuenta como «se cierra pronto».
+    `closing_soon` no es un estado: es `closing_soon()`. Un PIN es upcoming hasta
+    que cierra. Una licitación sin día de plazo es undated durante 90 días y luego
+    closed. Una ayuda que la fuente declara permanente sigue en open.
     """
+    if item.status == OpportunityStatus.closed or item.notice == NoticeKind.award_notice:
+        return "closed"
     if item.notice == NoticeKind.pin:
-        if item.status == OpportunityStatus.closed:
-            return "closed"
         return "upcoming"
-    deadline = item.deadline_at.date() if item.deadline_at else None
-    if deadline is not None and today <= deadline <= today + timedelta(days=CLOSING_SOON_DAYS):
-        return "closing_soon"
-    if item.status == OpportunityStatus.closed or (deadline is not None and deadline < today):
+    day = calendar_deadline(item)
+    if day is not None and day < today:
+        return "closed"
+    if day is None and item.opens_at is None and item.deadline_model.value != "continuous":
+        published = item.published_at
+        if published is not None and (today - published).days <= 90:
+            return "undated"
         return "closed"
     return "open"
 

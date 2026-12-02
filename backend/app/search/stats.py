@@ -16,9 +16,7 @@ ALL = 10**6
 
 def platform_stats(items: list[Opportunity], freshness: dict, today: date | None = None) -> dict:
     counts = search_opportunities(items, SearchFilters(limit=0), today)["counts"]["deadline"]
-    open_calls = search_opportunities(
-        items, SearchFilters(deadline=["open", "closing_soon"], limit=ALL), today
-    )["items"]
+    open_calls = search_opportunities(items, SearchFilters(deadline=["open"], limit=ALL), today)["items"]
     budget = sum(item.budget_total_eur for item in open_calls if item.budget_total_eur)
     checked = [
         row
@@ -30,6 +28,7 @@ def platform_stats(items: list[Opportunity], freshness: dict, today: date | None
         "open": counts.get("open", 0),
         "closing_soon": counts.get("closing_soon", 0),
         "upcoming": counts.get("upcoming", 0),
+        "undated": counts.get("undated", 0),
         "closed": counts.get("closed", 0),
         "sources": len(checked),
         "checked_at": max(stamps) if stamps else None,

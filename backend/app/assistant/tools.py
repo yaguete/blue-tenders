@@ -11,6 +11,7 @@ from app.catalog import funder_profiles, read_yaml_list
 from app.models.opportunity import Opportunity
 from app.search.query import SearchFilters, search_opportunities, significant_words
 from app.settings import settings
+from app.sources.dates import calendar_deadline
 
 MAX_ROUNDS = 4
 
@@ -98,12 +99,15 @@ def search_calls(items: list[Opportunity], question: str, before: str | None = N
 def _call_rows(items: list[Opportunity], day: date | None) -> list[dict]:
     rows = []
     for item in items:
-        if day and item.deadline_at and item.deadline_at.date() >= day:
+        deadline_day = calendar_deadline(item)
+        if day and deadline_day and deadline_day >= day:
             continue
         row = {
             "id": item.id,
             "title": item.title_en or item.title,
             "deadline_at": item.deadline_at.isoformat() if item.deadline_at else None,
+            "deadline_day": deadline_day.isoformat() if deadline_day else None,
+            "deadline_has_time": item.deadline_has_time,
             "url": item.url,
             "status": item.status.value if item.status else None,
             "page": f"/opportunities/{item.id}",

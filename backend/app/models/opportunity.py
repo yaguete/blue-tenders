@@ -6,9 +6,10 @@ porque el adaptador de TED y sus tests lo usan; `kind` y `notice` se rellenan a 
 
 import hashlib
 import json
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from enum import Enum
 from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -72,6 +73,8 @@ class Buyer(BaseModel):
     name: str
     country: str | None = None
     kind: str | None = None
+    # NIF u otro identificador del órgano. Sirve para no cruzar expedientes homónimos.
+    identifier: str | None = None
 
 
 class Budget(BaseModel):
@@ -133,6 +136,8 @@ class Deadline(BaseModel):
     phase: str
     at: datetime
     timezone: str | None = None
+    day: date | None = None
+    has_time: bool | None = None
 
 
 class Opportunity(BaseModel):
@@ -168,6 +173,10 @@ class Opportunity(BaseModel):
     published_at: date | None = None
     opens_at: datetime | None = None
     deadline_at: datetime | None = None
+    # Día de calendario en la zona de la fuente. No se deduce del instante: en UTC se corre un día.
+    deadline_day: date | None = None
+    # Falso cuando la fuente no publicó hora. Nulo en filas anteriores al backfill.
+    deadline_has_time: bool | None = None
     deadline_model: DeadlineModel = DeadlineModel.single
     deadlines: list[Deadline] = []
     status: OpportunityStatus | None = None
@@ -279,25 +288,28 @@ class Opportunity(BaseModel):
 
 
 def compute_status(opp: Opportunity, today: date | None = None) -> OpportunityStatus:
-    today = today or date.today()
-    if opp.closed_at and opp.closed_at.date() <= today:
-        return OpportunityStatus.closed
+    from app.sources.dates import calendar_deadline, instant_day, madrid_today
+
+    today = madrid_today(today)
+    deadline = calendar_deadline(opp)
+    opened = instant_day(opp.opens_at, opp.source_id)
+    if opp.closed_at:
+        closed_on = opp.closed_at if opp.closed_at.tzinfo else opp.closed_at.replace(tzinfo=UTC)
+        if closed_on.astimezone(ZoneInfo("Europe/Madrid")).date() <= today:
+            return OpportunityStatus.closed
     if opp.notice == NoticeKind.award_notice:
         return OpportunityStatus.closed
-    if opp.deadline_model == DeadlineModel.continuous and opp.deadline_at is None:
-        opened = opp.opens_at.date() if opp.opens_at else None
+    if opp.deadline_model == DeadlineModel.continuous and deadline is None:
         if opened and opened > today:
             return OpportunityStatus.forthcoming
         return OpportunityStatus.open
-    if opp.opens_at and opp.opens_at.date() > today and (
-        opp.deadline_at is None or opp.deadline_at.date() >= today
-    ):
+    if opened and opened > today and (deadline is None or deadline >= today):
         return OpportunityStatus.forthcoming
-    if opp.deadline_at and opp.deadline_at.date() < today:
+    if deadline and deadline < today:
         return OpportunityStatus.closed
-    if opp.deadline_at or opp.opens_at:
+    if deadline or opened:
         return OpportunityStatus.open
-    # Sin plazo ni apertura: visible un tiempo si se acaba de publicar (BOE, HTML sin fecha leíble).
+    # Sin plazo ni apertura: visible un tiempo si se acaba de publicar (PIN, HTML sin fecha leíble).
     # Pasados 90 días, o si no hay ni fecha de publicación, se queda cerrada.
     published = opp.published_at
     if published is not None and (today - published).days <= 90:

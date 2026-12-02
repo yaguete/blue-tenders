@@ -4,12 +4,15 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { LoadingState } from "@/components/loading-state";
 import { api, API_URL } from "@/lib/api";
+import { daysLeft } from "@/lib/format";
 import { t } from "@/lib/i18n";
 
 type Row = {
   opportunity_id: string;
   title: string | null;
   deadline_at: string | null;
+  deadline_day?: string | null;
+  deadline_has_time?: boolean | null;
   source_id: string | null;
   status: string;
   note: string;
@@ -72,7 +75,7 @@ export default function SavedPage() {
               <Link className="font-medium underline" href={`/opportunities/${row.opportunity_id}`}>{row.title}</Link>
             )}
             <p className="mt-1 font-mono text-xs text-muted-foreground">
-              {row.source_id || "—"} · {days(row.deadline_at)}
+              {row.source_id || "—"} · {daysLeft(row.deadline_at, row) || "—"}
             </p>
             {row.changes.length > 0 && (
               <p className="mt-1">{t("changed")}: {row.changes.map((change) => `${change.label} ${String(change.old)} → ${String(change.new)}`).join("; ")}</p>
@@ -106,10 +109,3 @@ export default function SavedPage() {
   );
 }
 
-function days(iso: string | null): string {
-  if (!iso) return "—";
-  const left = Math.ceil((new Date(iso).getTime() - Date.now()) / 86400000);
-  if (left < 0) return t("closedDays");
-  if (left === 1) return t("daysLeftOne");
-  return t("daysLeft").replace("{count}", String(left));
-}

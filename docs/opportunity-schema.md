@@ -40,7 +40,9 @@ Facts que salen del portal, todos con `origin: source`:
 
 ## Plazos y dinero
 
-`opens_at`, `deadline_at` (el próximo o el único), `deadline_model` (`single`, `two_stage`, `multiple_cutoff`, `continuous`), `deadlines` (fase, fecha, zona), `status` (`open`, `forthcoming`, `closed`).
+`opens_at`, `deadline_at` (el instante; inicio del día en la zona de la fuente si no hay hora), `deadline_day` (el día de calendario, que no se desplaza al guardarlo en UTC), `deadline_has_time`, `deadline_model` (`single`, `two_stage`, `multiple_cutoff`, `continuous`), `deadlines` (fase, fecha, zona, día y si hay hora), `status` (`open`, `forthcoming`, `closed`).
+
+En la búsqueda el cubo es uno solo: `open`, `upcoming`, `undated` o `closed`. `closing_soon` no es un cubo: es una ficha `open` cuyo `deadline_day` cae en 60 días. `open` las incluye. `undated` es una licitación sin plazo publicada hace 90 días o menos; no entra en la lista de trabajo.
 
 `budget_total_eur`, `amount_min_eur`, `amount_max_eur`, `cofunding_min`, `cofunding_max`. `budget` conserva importe y moneda originales. No se inventa el contravalor.
 

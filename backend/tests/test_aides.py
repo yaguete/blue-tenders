@@ -66,7 +66,7 @@ def test_rates_are_percents_a_phrase_is_not_a_date_and_a_permanent_aid_stays_ope
     assert AidesTerritoiresSource().to_tender(prose).deadline_at is None
 
     standing = _aid()
-    standing["recurrence"] = "Ponctuelle"
+    standing["recurrence"] = "Permanente"
     standing["submission_deadline"] = None
     standing["start_date"] = None
     standing["contact"] = "ada@example.com"
@@ -74,6 +74,14 @@ def test_rates_are_percents_a_phrase_is_not_a_date_and_a_permanent_aid_stays_ope
     assert kept.deadline_model == DeadlineModel.continuous
     assert kept.deadline_at is None
     assert kept.status == OpportunityStatus.open
+    once = _aid()
+    once["recurrence"] = "Ponctuelle"
+    once["submission_deadline"] = None
+    once["start_date"] = None
+    once["date_created"] = "2024-01-01"
+    ponctuelle = AidesTerritoiresSource().to_tender(once)
+    assert ponctuelle.deadline_model == DeadlineModel.single
+    assert ponctuelle.status == OpportunityStatus.closed
     assert "contact" not in kept.raw
     assert "ada@example.com" not in json.dumps(kept.raw)
 

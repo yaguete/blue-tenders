@@ -22,13 +22,13 @@ export function StatsStrip({ stats }: { stats: LoadState<Stats> }) {
   if (stats.status === "error") return null;
   const data = stats.status === "ready" ? stats.data : null;
   const indexed = data
-    ? data.open + data.closing_soon + (data.upcoming ?? 0) + data.closed
+    ? data.open + (data.upcoming ?? 0) + (data.undated ?? 0) + data.closed
     : null;
   const cells: Cell[] = [
     {
       label: t("landingStatIndexed"),
       value: indexed != null ? landingCount(indexed) : "—",
-      href: "/search?deadline=open&deadline=closing_soon&deadline=upcoming&deadline=closed",
+      href: "/search?deadline=open&deadline=upcoming&deadline=undated&deadline=closed",
       icon: Library,
     },
     {

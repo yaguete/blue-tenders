@@ -11,6 +11,30 @@ from app.models.opportunity import NoticeKind, Opportunity
 from app.settings import settings
 
 _HISTORY_FIELDS = ("deadline_at", "status", "budget_total_eur")
+
+
+def _report_stale(source: str) -> None:
+    from app.jobs.notify import report_failure
+
+    report_failure(source, "stale lock")
+
+
+def _freshness_row(row: dict, now: datetime) -> dict:
+    started = row.get("started_at")
+    stuck = False
+    if row.get("status") == "running" and started:
+        stamp = datetime.fromisoformat(started)
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=UTC)
+        stuck = now - stamp > timedelta(hours=2)
+    return {
+        "status": row.get("status"),
+        "started_at": started,
+        "finished_at": row.get("finished_at"),
+        "until": row.get("until"),
+        "message": row.get("message"),
+        "stuck": stuck,
+    }
 _ACCOUNT = {
     "reviews": "app_reviews",
     "reports": "app_reports",
@@ -66,7 +90,7 @@ def _history_row(opportunity_id: str, field: str, old, new, when: str) -> dict:
     }
 
 
-def _chunks(rows: list, size: int = 500):
+def _chunks(rows: list, size: int = 200):
     for start in range(0, len(rows), size):
         yield rows[start : start + size]
 
@@ -245,12 +269,44 @@ class FileStore(AssistantRecords, AccountRecords):
         return None
 
     def content_hashes(self, ids: list[str]) -> dict[str, str]:
+        return {
+            ident: row["content_hash"]
+            for ident, row in self.stored_rows(ids).items()
+            if row.get("content_hash")
+        }
+
+    def stored_rows(self, ids: list[str]) -> dict[str, dict]:
         wanted = set(ids)
         found = {}
         for row in self.load()["opportunities"]:
-            if row.get("id") in wanted and row.get("content_hash"):
-                found[row["id"]] = row["content_hash"]
+            if row.get("id") in wanted:
+                found[row["id"]] = row
         return found
+
+    def patch_opportunities(self, rows: list[dict]) -> int:
+        """Actualiza solo las columnas que vienen. No reescribe el resto de la ficha."""
+        if not rows:
+            return 0
+        data = self.load()
+        by_id = {row["id"]: row for row in data["opportunities"]}
+        changed = 0
+        now = datetime.now(UTC).isoformat()
+        for patch in rows:
+            current = by_id.get(patch.get("id"))
+            if current is None:
+                continue
+            for field, value in patch.items():
+                if field in {"id", "dateparution"}:
+                    continue
+                if field in _HISTORY_FIELDS and _changed(field, current.get(field), value):
+                    data["field_history"].append(
+                        _history_row(patch["id"], field, current.get(field), value, now)
+                    )
+                current[field] = value
+            changed += 1
+        if changed:
+            self.save(data)
+        return changed
 
     def begin_ingest(self, source: str, now: datetime) -> str | None:
         data = self.load()
@@ -265,6 +321,7 @@ class FileStore(AssistantRecords, AccountRecords):
             row["finished_at"] = now.isoformat()
             row["status"] = "failed"
             row["message"] = "stale lock"
+            _report_stale(source)
         run_id = uuid4().hex[:12]
         data["ingest_runs"].append(
             {
@@ -315,15 +372,12 @@ class FileStore(AssistantRecords, AccountRecords):
 
     def source_freshness(self) -> dict:
         latest: dict[str, dict] = {}
+        now = datetime.now(UTC)
         for row in self.load()["ingest_runs"]:
             current = latest.get(row["source"])
-            stamp = row.get("finished_at") or row.get("started_at") or ""
-            if current is None or stamp > (current.get("finished_at") or current.get("started_at") or ""):
-                latest[row["source"]] = {
-                    "status": row.get("status"),
-                    "finished_at": row.get("finished_at"),
-                    "until": row.get("until"),
-                }
+            stamp = row.get("started_at") or ""
+            if current is None or stamp > (current.get("started_at") or ""):
+                latest[row["source"]] = _freshness_row(row, now)
         return latest
 
     def awards_for(self, call_id: str | None) -> list[dict]:
@@ -581,17 +635,13 @@ class SupabaseStore(AssistantRecords, AccountRecords):
         if not items:
             return 0
         ids = [item.id for item in items]
-        previous = {
-            row["id"]: row
-            for row in (
-                self.client.table("opportunities")
-                .select("id,content_hash,deadline_at,status,budget_total_eur,analysis,documents")
-                .in_("id", ids)
-                .execute()
-                .data
-                or []
+        previous = {}
+        columns = "id,content_hash,deadline_at,status,budget_total_eur,analysis,documents"
+        for chunk in _chunks(ids):
+            found = (
+                self.client.table("opportunities").select(columns).in_("id", chunk).execute().data or []
             )
-        }
+            previous.update({row["id"]: row for row in found})
         rows = []
         history = []
         now = datetime.now(UTC).isoformat()
@@ -632,16 +682,58 @@ class SupabaseStore(AssistantRecords, AccountRecords):
         return Opportunity.model_validate(response.data[0])
 
     def content_hashes(self, ids: list[str]) -> dict[str, str]:
-        if not ids:
-            return {}
-        response = (
-            self.client.table("opportunities").select("id,content_hash").in_("id", ids).execute()
-        )
         return {
-            row["id"]: row["content_hash"]
-            for row in response.data or []
+            ident: row["content_hash"]
+            for ident, row in self.stored_rows(ids).items()
             if row.get("content_hash")
         }
+
+    def stored_rows(self, ids: list[str]) -> dict[str, dict]:
+        if not ids:
+            return {}
+        columns = (
+            "id,content_hash,type,kind,notice,listed,deadline_model,dedupe_key,superseded_by,"
+            "closed_at,deadline_day,deadline_has_time,deadline_at,opens_at,deadlines,subsectors,summary_en"
+        )
+        found = {}
+        for chunk in _chunks(ids):
+            response = self.client.table("opportunities").select(columns).in_("id", chunk).execute()
+            found.update({row["id"]: row for row in response.data or []})
+        return found
+
+    def patch_opportunities(self, rows: list[dict]) -> int:
+        if not rows:
+            return 0
+        ids = [row["id"] for row in rows if row.get("id")]
+        previous = {}
+        for chunk in _chunks(ids):
+            found = (
+                self.client.table("opportunities")
+                .select("id,deadline_at")
+                .in_("id", chunk)
+                .execute()
+                .data
+                or []
+            )
+            previous.update({row["id"]: row for row in found})
+        changed = 0
+        history = []
+        now = datetime.now(UTC).isoformat()
+        for patch in rows:
+            ident = patch.get("id")
+            fields = {key: value for key, value in patch.items() if key not in {"id", "dateparution"}}
+            if not ident or not fields:
+                continue
+            old = previous.get(ident)
+            if old and "deadline_at" in fields and _changed("deadline_at", old.get("deadline_at"), fields["deadline_at"]):
+                history.append(
+                    _history_row(ident, "deadline_at", old.get("deadline_at"), fields["deadline_at"], now)
+                )
+            self.client.table("opportunities").update(fields).eq("id", ident).execute()
+            changed += 1
+        if history:
+            self.client.table("field_history").insert(history).execute()
+        return changed
 
     def begin_ingest(self, source: str, now: datetime) -> str | None:
         open_rows = (
@@ -662,6 +754,7 @@ class SupabaseStore(AssistantRecords, AccountRecords):
             self.client.table("ingest_runs").update(
                 {"finished_at": now.isoformat(), "status": "failed", "message": "stale lock"}
             ).eq("id", row["id"]).execute()
+            _report_stale(source)
         run_id = uuid4().hex[:12]
         self.client.table("ingest_runs").insert(
             {
@@ -713,15 +806,13 @@ class SupabaseStore(AssistantRecords, AccountRecords):
 
     def source_freshness(self) -> dict:
         latest: dict[str, dict] = {}
-        for row in self._pages("ingest_runs", "source,status,finished_at,started_at,until"):
-            stamp = row.get("finished_at") or row.get("started_at") or ""
+        now = datetime.now(UTC)
+        columns = "source,status,finished_at,started_at,until,message"
+        for row in self._pages("ingest_runs", columns):
+            stamp = row.get("started_at") or ""
             current = latest.get(row["source"])
-            if current is None or stamp > (current.get("finished_at") or ""):
-                latest[row["source"]] = {
-                    "status": row.get("status"),
-                    "finished_at": row.get("finished_at"),
-                    "until": row.get("until"),
-                }
+            if current is None or stamp > (current.get("started_at") or ""):
+                latest[row["source"]] = _freshness_row(row, now)
         return latest
 
     def awards_for(self, call_id: str | None) -> list[dict]:
@@ -756,7 +847,9 @@ class SupabaseStore(AssistantRecords, AccountRecords):
         wanted = [key for key in keys if key]
         if not wanted:
             return []
-        rows = self.client.table("opportunities").select("*").in_("dedupe_key", wanted).execute().data or []
+        rows = []
+        for chunk in _chunks(wanted):
+            rows.extend(self.client.table("opportunities").select("*").in_("dedupe_key", chunk).execute().data or [])
         return [Opportunity.model_validate(row) for row in rows]
 
     def add_reviews(self, items: list[dict]) -> None:

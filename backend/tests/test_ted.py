@@ -269,9 +269,11 @@ def test_dedupe_keeps_the_call_and_its_award():
     placsp = call.model_copy(update={"id": "placsp-1", "source_id": "placsp", "external_id": "1"})
     placsp.raw = {"procedure-identifier": "proc-1"}
     kept = dedupe([call, award, placsp])
-    ids = {item.id for item in kept}
-    assert call.id in ids
-    assert award.id in ids
-    assert placsp.id not in ids
+    by_id = {item.id: item for item in kept}
+    assert call.id in by_id and by_id[call.id].listed
+    assert award.id in by_id and by_id[award.id].listed
+    assert placsp.id in by_id
+    assert by_id[placsp.id].listed is False
+    assert by_id[placsp.id].superseded_by == call.id
     assert award.notice == NoticeKind.award_notice
     assert call.type == OpportunityType.tender

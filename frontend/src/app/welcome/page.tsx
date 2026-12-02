@@ -100,7 +100,6 @@ export default function WelcomePage() {
       const params = new URLSearchParams();
       for (const id of pickedSubs) params.append("subsector", id);
       params.append("deadline", "open");
-      params.append("deadline", "closing_soon");
       const found = await api<{ items: { title: string; title_en: string | null }[] }>(`/opportunities?${params}&limit=3`);
       setPreview(found.items.map((item) => ({ title: item.title_en || item.title })));
       setStep(2);

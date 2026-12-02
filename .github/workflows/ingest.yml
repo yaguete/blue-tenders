@@ -2,14 +2,37 @@ name: ingest
 
 on:
   workflow_dispatch:
+    inputs:
+      source:
+        description: Fuente
+        required: true
+        type: choice
+        default: ted
+        options:
+          - ted
+          - eu-ft
+          - placsp
+          - placsp-consultas
+          - bdns
+          - curated
+          - boamp
+          - boe
+          - doffin
+          - tenderned
+          - aides-territoires
+          - fts
+      days:
+        description: Días hacia atrás
+        required: true
+        default: "1"
+      refresh_stored:
+        description: Releer las fichas de TED ya guardadas, por número de publicación
+        type: boolean
+        default: false
 
 jobs:
   ingest:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        source: [ted, eu-ft, placsp, bdns, curated]
     defaults:
       run:
         working-directory: backend
@@ -17,8 +40,27 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v3
       - run: uv sync --no-dev
-      - run: uv run python -m app.jobs.ingest --source ${{ matrix.source }} --days 1
+      - name: Comprobar los días
+        if: inputs.refresh_stored != true
         env:
+          DAYS: ${{ inputs.days }}
+        run: |
+          case "$DAYS" in
+            ''|*[!0-9]*) echo "days tiene que ser un número" >&2; exit 1 ;;
+          esac
+      - name: Ingerir
+        env:
+          SOURCE: ${{ inputs.source }}
+          DAYS: ${{ inputs.days }}
+          REFRESH: ${{ inputs.refresh_stored }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          DOFFIN_API_KEY: ${{ secrets.DOFFIN_API_KEY }}
+          AIDES_TERRITOIRES_API_KEY: ${{ secrets.AIDES_TERRITOIRES_API_KEY }}
+        run: |
+          if [ "$REFRESH" = "true" ]; then
+            uv run python -m app.jobs.ingest --source ted --refresh-stored
+          else
+            uv run python -m app.jobs.ingest --source "$SOURCE" --days "$DAYS"
+          fi

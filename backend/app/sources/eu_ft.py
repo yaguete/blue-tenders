@@ -8,7 +8,7 @@ y `budgetOverviewJSONItem`.
 import json
 import re
 from collections.abc import Iterable
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from html import unescape
 
 import httpx
@@ -186,7 +186,12 @@ def _budget_for(raw: dict, identifier: str) -> tuple[float | None, float | None,
     return amount, None, None, None
 
 
-def _deadlines(raw: dict, today: date) -> tuple[datetime | None, DeadlineModel, list[Deadline], bool]:
+def _model_name(raw: dict) -> str:
+    value = str(_meta(raw, "deadlineModel") or "").strip().lower().replace("_", " ")
+    return " ".join(value.split())
+
+
+def _deadlines(raw: dict, today: date) -> tuple[datetime | None, date | None, bool, DeadlineModel, list[Deadline]]:
     parsed = [item for item in (_parse_dt(value) for value in _all(raw, "deadlineDate")) if item]
     if not parsed:
         actions = _meta(raw, "actions")
@@ -203,17 +208,32 @@ def _deadlines(raw: dict, today: date) -> tuple[datetime | None, DeadlineModel, 
                         parsed.append(found)
     parsed.sort()
     if not parsed:
-        return None, DeadlineModel.single, [], False
-    forthcoming = str(_meta(raw, "status") or "") == STATUS_FORTHCOMING
-    timeless = forthcoming and all(item.hour == 0 and item.minute == 0 and item.second == 0 for item in parsed)
-    rows = [Deadline(phase="deadline", at=item, timezone="Europe/Brussels") for item in parsed]
-    if len(parsed) == 1:
-        return parsed[0], DeadlineModel.single, rows, timeless
-    if len(parsed) == 2:
-        return parsed[0], DeadlineModel.two_stage, rows, timeless
-    upcoming = [item for item in parsed if item.date() >= today]
-    chosen = upcoming[0] if upcoming else parsed[-1]
-    return chosen, DeadlineModel.multiple_cutoff, rows, timeless
+        return None, None, False, DeadlineModel.single, []
+    timeless = all(item.hour == 0 and item.minute == 0 and item.second == 0 for item in parsed)
+    name = _model_name(raw)
+
+    def row(phase: str, item: datetime) -> Deadline:
+        aware = item if item.tzinfo else item.replace(tzinfo=UTC)
+        return Deadline(
+            phase=phase,
+            at=aware,
+            timezone="UTC",
+            day=aware.date(),
+            has_time=not timeless,
+        )
+
+    def pick_next(model: DeadlineModel) -> tuple:
+        upcoming = [item for item in parsed if item.date() >= today]
+        chosen = upcoming[0] if upcoming else parsed[-1]
+        rows = [row(f"cutoff_{index + 1}", item) for index, item in enumerate(parsed)]
+        return chosen, chosen.date(), not timeless, model, rows
+
+    if name == "two-stage":
+        rows = [row("stage_1", parsed[0]), row("stage_2", parsed[1])] if len(parsed) >= 2 else [row("stage_1", parsed[0])]
+        return parsed[0], parsed[0].date(), not timeless, DeadlineModel.two_stage, rows
+    if "multiple" in name or (not name and len(parsed) > 1):
+        return pick_next(DeadlineModel.multiple_cutoff)
+    return parsed[0], parsed[0].date(), not timeless, DeadlineModel.single, [row("deadline", parsed[0])]
 
 
 def _reference(raw: dict) -> str:
@@ -412,7 +432,7 @@ class EuFtSource(Source):
             title = _meta(raw, "title") or _meta(raw, "callTitle")
         if not external or not title:
             raise ValueError("tema del portal sin identificador o sin título")
-        deadline, model, deadlines, timeless = _deadlines(raw, date.today())
+        deadline, deadline_day, has_time, model, deadlines = _deadlines(raw, date.today())
         opening = _parse_dt(_meta(raw, "startDate"))
         action = _action_code(
             str(_meta(raw, "typesOfAction", "typeOfAction") or ""),
@@ -458,7 +478,7 @@ class EuFtSource(Source):
                     quote=line[:500],
                 )
             )
-        if timeless:
+        if deadline is not None and not has_time:
             facts.append(Fact(field="deadline_time", value="unknown", origin=FactOrigin.source, confidence=0.9))
         documents = _call_documents(raw, str(url))
         if _meta(raw, "allowPartnerSearch") in (True, "true", "True"):
@@ -492,8 +512,10 @@ class EuFtSource(Source):
             budget_total_eur=total,
             amount_min_eur=low,
             amount_max_eur=high,
-            opens_at=opening,
-            deadline_at=deadline,
+            opens_at=opening if opening is None or opening.tzinfo else opening.replace(tzinfo=UTC),
+            deadline_at=deadline if deadline is None or deadline.tzinfo else deadline.replace(tzinfo=UTC),
+            deadline_day=deadline_day,
+            deadline_has_time=has_time if deadline is not None else None,
             deadline_model=model,
             deadlines=deadlines,
             documents=documents,

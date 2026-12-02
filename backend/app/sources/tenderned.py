@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from app.models.opportunity import Buyer, Opportunity, OpportunityType
+from app.models.opportunity import Buyer, Fact, FactOrigin, Opportunity, OpportunityType
 from app.sources.base import SOURCE_SUBSECTORS, Source, search_term_in
 from app.sources.terms import search_pairs
 from app.vertical import Vertical
@@ -23,11 +23,13 @@ def tenderned_keep(raw: dict) -> str:
     """`eu` (también va a TED), `pin`, `keep` o `skip` (adjudicación o baja)."""
     label = str((raw.get("typePublicatie") or {}).get("omschrijving") or "").lower()
     if raw.get("isVroegtijdigeBeeindiging") is True:
-        return "skip"
+        return "close"
     if any(word in label for word in ("gegund", "gunning")):
         return "skip"
     if raw.get("europees") is True:
         return "eu"
+    if "marktconsultatie" in label:
+        return "consult"
     if "vooraankondiging" in label:
         return "pin"
     return "keep"
@@ -56,6 +58,7 @@ class TendernedSource(Source):
         if not pairs:
             raise ValueError("TenderNed: el vertical no tiene search_terms.tenderned.")
         self.skipped_eu = 0
+        self.closure_keys: list[str] = []
         seen: dict[str, dict] = {}
         with httpx.Client(
             timeout=40, headers={"User-Agent": "blue-tender/1.0", "Accept": "application/json"}
@@ -81,6 +84,11 @@ class TendernedSource(Source):
                             continue
                         decision = tenderned_keep(row)
                         ident = str(row.get("publicatieId") or "")
+                        if decision == "close":
+                            kenmerk = str(row.get("kenmerk") or "")
+                            if kenmerk:
+                                self.closure_keys.append(f"tenderned:{kenmerk}")
+                            continue
                         if decision == "skip" or not ident:
                             continue
                         # La búsqueda de TenderNed casa palabras sueltas y trae avisos que
@@ -98,8 +106,10 @@ class TendernedSource(Source):
                         row = dict(row)
                         if decision == "eu":
                             row["_skip_eu"] = True
-                        if decision == "pin":
+                        if decision in {"pin", "consult"}:
                             row["_pin"] = True
+                        if decision == "consult":
+                            row["_consult"] = True
                         if found_here:
                             row[SOURCE_SUBSECTORS] = [subsector]
                         seen[ident] = row
@@ -117,6 +127,20 @@ class TendernedSource(Source):
         url = link.get("href") if isinstance(link, dict) else None
         buyer = raw.get("opdrachtgeverNaam")
         published = str(raw.get("publicatieDatum") or "")[:10]
+        consult = bool(raw.get("_consult"))
+        deadline = None if consult else _deadline(raw.get("sluitingsDatum"))
+        facts = []
+        if consult and raw.get("sluitingsDatum"):
+            facts.append(
+                Fact(
+                    field="response_by",
+                    value=str(raw.get("sluitingsDatum"))[:10],
+                    origin=FactOrigin.source,
+                    confidence=0.9,
+                    quote=str(raw.get("sluitingsDatum")),
+                )
+            )
+        kenmerk = str(raw.get("kenmerk") or "")
         return Opportunity(
             id=Opportunity.make_id(self.id, ident),
             source_id=self.id,
@@ -131,6 +155,10 @@ class TendernedSource(Source):
             country="NL",
             language="nl",
             published_at=date.fromisoformat(published) if published else None,
-            deadline_at=_deadline(raw.get("sluitingsDatum")),
+            deadline_at=deadline,
+            deadline_day=deadline.date() if deadline else None,
+            deadline_has_time=True if deadline else None,
+            facts=facts,
+            dedupe_key=f"tenderned:{kenmerk}" if kenmerk else None,
             raw=raw,
         )

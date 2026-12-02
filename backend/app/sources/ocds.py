@@ -51,9 +51,10 @@ def _parse_dt(value) -> datetime | None:
         return None
     text = str(value).replace("Z", "+00:00")
     try:
-        return datetime.fromisoformat(text)
+        parsed = datetime.fromisoformat(text)
     except ValueError:
         return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
 def _dates_bite(releases: list[dict], since: date) -> None:

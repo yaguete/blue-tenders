@@ -52,23 +52,33 @@ def test_awards_are_hidden():
 
 def test_deadline_buckets_are_exclusive_and_closing_soon_is_sixty_days():
     today = __import__("datetime").date(2026, 11, 11)
-    closed = _item("past", deadline_at=datetime(2026, 9, 5, tzinfo=UTC))
-    soon = _item("soon", deadline_at=datetime(2026, 12, 15, tzinfo=UTC))
-    later = _item("later", deadline_at=datetime(2027, 3, 1, tzinfo=UTC))
-    edge = _item("edge", deadline_at=datetime(2027, 1, 10, tzinfo=UTC))  # justo 60 días
-    found = search_opportunities(
-        [closed, soon, later, edge],
+    closed = _item("past", deadline_at=datetime(2026, 9, 5, tzinfo=UTC), deadline_day=__import__("datetime").date(2026, 9, 5))
+    soon = _item("soon", deadline_at=datetime(2026, 12, 15, tzinfo=UTC), deadline_day=__import__("datetime").date(2026, 12, 15))
+    later = _item("later", deadline_at=datetime(2027, 3, 1, tzinfo=UTC), deadline_day=__import__("datetime").date(2027, 3, 1))
+    edge = _item("edge", deadline_at=datetime(2027, 1, 10, tzinfo=UTC), deadline_day=__import__("datetime").date(2027, 1, 10))
+    pin = _item("pin", type=__import__("app.models.opportunity", fromlist=["OpportunityType"]).OpportunityType.prior_information_notice, deadline_at=None, published_at=today)
+    found = search_opportunities([closed, soon, later, edge, pin], SearchFilters(deadline=["open"]), today=today)
+    assert {item.id for item in found["items"]} == {"soon", "later", "edge"}
+    narrow = search_opportunities(
+        [closed, soon, later, edge, pin],
+        SearchFilters(deadline=["open", "closing_soon"]),
+        today=today,
+    )
+    assert {item.id for item in narrow["items"]} == {"soon", "edge"}
+    only_soon = search_opportunities(
+        [closed, soon, later, edge, pin],
         SearchFilters(deadline=["closing_soon"]),
         today=today,
     )
-    assert {item.id for item in found["items"]} == {"soon", "edge"}
-    assert found["counts"]["deadline"] == {"closed": 1, "closing_soon": 2, "open": 1}
-    only_open = search_opportunities(
-        [closed, soon, later, edge],
-        SearchFilters(deadline=["open"]),
+    assert {item.id for item in only_soon["items"]} == {"soon", "edge"}
+    with_pin = search_opportunities(
+        [closed, soon, later, edge, pin],
+        SearchFilters(deadline=["closing_soon", "upcoming"]),
         today=today,
     )
-    assert {item.id for item in only_open["items"]} == {"later"}
+    assert {item.id for item in with_pin["items"]} == {"soon", "edge", "pin"}
+    counts = search_opportunities([closed, soon, later, edge, pin], SearchFilters(), today=today)["counts"]["deadline"]
+    assert counts == {"closed": 1, "open": 3, "closing_soon": 2, "upcoming": 1}
 
 
 def test_a_prior_information_notice_is_upcoming_until_it_closes():
@@ -251,8 +261,9 @@ def test_platform_stats_follow_the_unfiltered_deadline_counts():
     stats = platform_stats(items, {}, day)
     assert stats["open"] == counts.get("open", 0)
     assert stats["closing_soon"] == counts["closing_soon"]
+    assert stats["closing_soon"] < stats["open"]
     assert stats["closed"] == counts["closed"]
-    assert stats["open"] == 1
+    assert stats["open"] == 2
     assert stats["closing_soon"] == 1
     assert stats["upcoming"] == 0
     assert stats["closed"] == 1

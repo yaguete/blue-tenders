@@ -47,26 +47,40 @@ def pdf_url(raw: dict) -> str | None:
     return None
 
 
+# La sección V-A es la licitación o la formalización. El plazo llega por PLACSP.
+_SKIP_SECTIONS = {"5A", "VA", "V-A"}
+
+
 def items(payload: dict) -> list[dict]:
     found = []
     for day in _rows(((payload.get("data") or {}).get("sumario") or {}).get("diario")):
         for section in _rows(day.get("seccion")):
+            code = str(section.get("codigo") or "")
             for department in _rows(section.get("departamento")):
                 epigraphs = _rows(department.get("epigrafe"))
                 blocks = epigraphs or [department]
                 for block in blocks:
-                    found.extend(_rows(block.get("item")))
+                    for item in _rows(block.get("item")):
+                        row = dict(item)
+                        row["_section"] = code
+                        found.append(row)
     return found
 
 
-def is_award(title: str) -> bool:
-    """Formalizaciones y adjudicaciones en el BOE empiezan por un encabezado fijo.
+def keep_section(code: str | None) -> bool:
+    return str(code or "").upper() not in _SKIP_SECTIONS
 
-    Igual que BOAMP descarta `ATTRIBUTION` y Find a Tender los `tag` de award:
-    el proceso ya cerró, no es señal de lo que viene.
+
+def is_award(title: str) -> bool:
+    """Formalización, adjudicación u otorgamiento concesional. Un pliego no lo es.
+
+    Se mira el encabezado, no el cuerpo: «criterios de adjudicación» no cierra el aviso.
     """
     normalized = (title or "").strip().lower()
-    return normalized.startswith(("anuncio de formalización de contrato", "anuncio de adjudicaci"))
+    if "otorgamiento concesional a favor de" in normalized:
+        return True
+    head = normalized[:180]
+    return head.startswith(("anuncio de formalizaci", "anuncio de adjudicaci", "formalizaci", "adjudicaci"))
 
 
 class BoeSource(Source):
@@ -87,7 +101,7 @@ class BoeSource(Source):
                 response.raise_for_status()
                 for item in items(response.json()):
                     title = str(item.get("titulo") or "")
-                    if is_award(title):
+                    if not keep_section(item.get("_section")) or is_award(title):
                         continue
                     blob = text_tokens(f"{title} {item.get('texto') or ''}")
                     if any(mentions(blob, keyword) for keyword in words):

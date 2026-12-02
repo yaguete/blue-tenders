@@ -24,7 +24,7 @@ export type LandingVertical = {
 
 const loading = { status: "loading" } as const;
 
-const OPEN = "deadline=open&deadline=closing_soon";
+const OPEN = "deadline=open";
 
 export function useLandingData() {
   const [stats, setStats] = useState<LoadState<Stats>>(loading);

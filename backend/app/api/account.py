@@ -163,7 +163,9 @@ def save_opportunity(opportunity_id: str, authorization: str | None = Header(def
     item = store.get(opportunity_id)
     if item is None:
         raise HTTPException(status_code=404, detail="Opportunity not found")
-    days = (item.deadline_at.date() - date.today()).days if item.deadline_at else None
+    from app.sources.dates import days_until, madrid_today
+
+    days = days_until(item, madrid_today())
     from app.accounts.profile import snapshot as shot
 
     deadline = item.deadline_at.isoformat() if item.deadline_at else None
@@ -233,6 +235,8 @@ def list_saved(authorization: str | None = Header(default=None), x_demo_user: st
                 **row,
                 "title": (item.title_en or item.title) if item else row.get("title"),
                 "deadline_at": item.deadline_at.isoformat() if item and item.deadline_at else None,
+                "deadline_day": item.deadline_day.isoformat() if item and item.deadline_day else None,
+                "deadline_has_time": item.deadline_has_time if item else None,
                 "status_call": item.status.value if item and item.status else None,
                 "source_id": item.source_id if item else None,
                 "programme_id": item.programme_id if item else None,

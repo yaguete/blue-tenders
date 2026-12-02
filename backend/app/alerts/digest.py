@@ -7,6 +7,7 @@ from app.accounts.profile import deadline_source
 from app.matching.fit import explain_fit
 from app.models.opportunity import Opportunity, compute_status
 from app.search.query import SearchFilters, search_opportunities
+from app.sources.dates import days_until, madrid_today
 
 THRESHOLDS = (14, 7, 3, 1)
 _HORIZON = re.compile(r"HORIZON-([A-Z]+\d*)-.*?-(D\d+)-", re.IGNORECASE)
@@ -119,9 +120,9 @@ def quiet_line(saved: list[dict], by_id: dict, today: date) -> list[dict]:
     rows = []
     for row in saved:
         item = by_id.get(row.get("opportunity_id"))
-        if not item or not item.deadline_at:
+        days = days_until(item, today) if item else None
+        if item is None or days is None:
             continue
-        days = (item.deadline_at.date() - today).days
         if 0 <= days <= 30:
             rows.append({"id": item.id, "title": item.title_en or item.title, "days": days})
     return rows
@@ -165,9 +166,9 @@ def _closing(saved, by_id, today: date) -> list[dict]:
         if row.get("status") in {"won", "lost", "dropped"}:
             continue
         item = by_id.get(row.get("opportunity_id"))
-        if not item or not item.deadline_at:
+        days = days_until(item, today) if item else None
+        if item is None or days is None:
             continue
-        days = (item.deadline_at.date() - today).days
         if 0 <= days <= 14:
             rows.append(
                 {
@@ -252,13 +253,13 @@ def reminder_batch(saved: list[dict], items: list[Opportunity], today: date) -> 
         current = item.deadline_at.isoformat() if item.deadline_at else None
         sent = list(row.get("reminders_sent") or [])
         if _instant(current) != _instant(row.get("reminder_deadline")):
-            days_now = (item.deadline_at.date() - today).days if item.deadline_at else None
+            days_now = days_until(item, today)
             sent = seed_reminders(days_now)
             row = {**row, "reminders_sent": sent, "reminder_deadline": current}
             updates.append(row)
-        if not item.deadline_at:
+        days = days_until(item, today)
+        if days is None:
             continue
-        days = (item.deadline_at.date() - today).days
         mark = due_threshold(days, sent)
         if mark is None:
             continue
@@ -362,7 +363,7 @@ def network_hits(pic: str, participations: list[dict], saved_ids: set[str], endi
             partners[key] = row
     names = {str(row.get("org_name") or "").casefold() for row in partners.values() if row.get("org_name")}
     hits = []
-    today = date.today()
+    today = madrid_today()
     horizon = (today + timedelta(days=270)).isoformat()
     for opp in saved_ids:
         for pair in (endings.get(opp) or {}).get("relevant") or []:

@@ -3,7 +3,7 @@
 import threading
 import time
 from dataclasses import replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from html import unescape
 from typing import Annotated
 
@@ -302,6 +302,9 @@ def _card(item: Opportunity, wrapping_up: int | None = None) -> dict:
         "funder_id": item.funder_id,
         "country": item.country,
         "deadline_at": item.deadline_at.isoformat() if item.deadline_at else None,
+        "deadline_day": item.deadline_day.isoformat() if item.deadline_day else None,
+        "deadline_has_time": item.deadline_has_time,
+        "opens_at": item.opens_at.isoformat() if item.opens_at else None,
         "published_at": item.published_at.isoformat() if item.published_at else None,
         "budget_total_eur": item.budget_total_eur,
         "budget_amount": item.budget.amount if item.budget else None,
@@ -346,9 +349,6 @@ def _ics_text(value: str) -> str:
 def _event(item: Opportunity) -> str:
     when = item.deadline_at
     assert when is not None
-    if when.tzinfo is None:
-        when = when.replace(tzinfo=UTC)
-    stamp = when.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
     title = (item.title_en or item.title).replace("\n", " ")
     alarms = ""
     for days in (14, 7, 3, 1):
@@ -359,11 +359,20 @@ def _event(item: Opportunity) -> str:
             f"DESCRIPTION:Deadline in {days} days\r\n"
             "END:VALARM\r\n"
         )
+    if item.deadline_has_time is False and item.deadline_day:
+        start = item.deadline_day.strftime("%Y%m%d")
+        end = (item.deadline_day + timedelta(days=1)).strftime("%Y%m%d")
+        when_lines = f"DTSTART;VALUE=DATE:{start}\r\nDTEND;VALUE=DATE:{end}\r\n"
+    else:
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=UTC)
+        stamp = when.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
+        when_lines = f"DTSTART:{stamp}\r\n"
     return (
         "BEGIN:VEVENT\r\n"
         f"UID:{item.id}@blue-tender\r\n"
         f"DTSTAMP:{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}\r\n"
-        f"DTSTART:{stamp}\r\n"
+        f"{when_lines}"
         f"{_ics_text(title)}\r\n"
         f"URL:{item.url}\r\n"
         f"{alarms}"

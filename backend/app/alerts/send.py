@@ -8,6 +8,7 @@ from pathlib import Path
 
 from app.models.opportunity import Opportunity, compute_status
 from app.search.query import SearchFilters, search_opportunities
+from app.sources.dates import days_until, madrid_today
 
 
 def unsubscribe_token(alert_id: str, secret: str) -> str:
@@ -46,14 +47,14 @@ def new_since(items: list[Opportunity], alert: dict, today: date | None = None) 
 
 
 def due_reminders(saved: list[dict], items: list[Opportunity], today: date | None = None) -> list[dict]:
-    today = today or date.today()
+    today = madrid_today(today)
     by_id = {item.id: item for item in items}
     notes = []
     for row in saved:
         item = by_id.get(row.get("opportunity_id"))
-        if not item or not item.deadline_at:
+        days = days_until(item, today) if item else None
+        if item is None or days is None:
             continue
-        days = (item.deadline_at.date() - today).days
         if days in (14, 3):
             notes.append(
                 {

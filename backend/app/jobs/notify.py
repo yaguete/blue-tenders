@@ -2,24 +2,30 @@
 
 import httpx
 
-from app.alerts.send import deliver
 from app.settings import settings
 
 
 def report_failure(source: str, message: str) -> None:
-    if not settings.ops_email:
-        print(f"[notify] {source}: {message}")
+    """Correo de operación. Sale por Resend aunque el correo de usuario esté apagado."""
+    text = message[:2000]
+    if not settings.ops_email or not settings.resend_api_key:
+        print(f"[notify] {source}: {text}")
         return
-    deliver(
-        [
-            {
-                "email": settings.ops_email,
+    try:
+        response = httpx.post(
+            "https://api.resend.com/emails",
+            headers={"Authorization": f"Bearer {settings.resend_api_key}"},
+            json={
+                "from": settings.resend_from,
+                "to": [settings.ops_email],
                 "subject": f"blue-tender ingest failed: {source}",
-                "text": message[:2000],
-                "unsubscribe_url": "https://localhost/alerts/unsubscribe",
-            }
-        ]
-    )
+                "text": text,
+            },
+            timeout=20,
+        )
+        response.raise_for_status()
+    except Exception as exc:  # noqa: BLE001  un aviso que falla no tumba la ingesta
+        print(f"[notify] {source}: {text} ({exc})")
 
 
 def beat() -> None:

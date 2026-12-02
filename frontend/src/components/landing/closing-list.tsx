@@ -4,12 +4,12 @@ import Link from "next/link";
 import { ArrowUpRight } from "lucide-react";
 import { SectionKicker } from "@/components/landing/section-kicker";
 import { landingCount, landingDeadline, landingMeta, landingMoney, landingShowcase, landingTitle } from "@/components/landing/format";
+import { deadlineText } from "@/lib/format";
 import type { LandingSearch } from "@/components/landing/format";
 import type { LoadState } from "@/components/landing/use-landing-data";
 import { LoadingState } from "@/components/loading-state";
 import type { Stats } from "@/lib/api";
 import { clearCompare } from "@/lib/compare";
-import { when } from "@/lib/format";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
@@ -25,7 +25,7 @@ export function ClosingList({
   const items = calls.status === "ready" ? landingShowcase(calls.data.items) : [];
   const openTotal =
     stats.status === "ready"
-      ? stats.data.open + stats.data.closing_soon
+      ? stats.data.open
       : calls.status === "ready"
         ? calls.data.total
         : null;
@@ -47,7 +47,7 @@ export function ClosingList({
       {items.length > 0 && (
         <ul className="mt-8 border-t border-border">
           {items.map((item, index) => {
-            const deadline = landingDeadline(item.deadline_at);
+            const deadline = landingDeadline(item.deadline_at, item.deadline_day, item.deadline_has_time);
             const title = landingTitle(item.title, item.title_en);
             const meta = landingMeta(item.kind, item.programme_id, item.country);
             const money = landingMoney(item.budget_total_eur, item.amount_max_eur);
@@ -67,7 +67,7 @@ export function ClosingList({
                     {meta && <span className="mt-1 block font-mono text-xs text-muted-foreground">{meta}</span>}
                     <span className="mt-3 flex items-start justify-between gap-4 sm:hidden">
                       <Money value={money} />
-                      <Deadline label={deadline.label} urgent={deadline.urgent} date={when(item.deadline_at)} />
+                      <Deadline label={deadline.label} urgent={deadline.urgent} date={deadlineText(item)} />
                     </span>
                   </span>
                   <ArrowUpRight className="mt-1 size-4 shrink-0 sm:hidden" aria-hidden />
@@ -75,7 +75,7 @@ export function ClosingList({
                   <Deadline
                     label={deadline.label}
                     urgent={deadline.urgent}
-                    date={when(item.deadline_at)}
+                    date={deadlineText(item)}
                     className="hidden sm:block"
                   />
                   <ArrowUpRight className="hidden size-4 shrink-0 sm:block" aria-hidden />

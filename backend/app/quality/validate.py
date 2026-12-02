@@ -87,7 +87,10 @@ def apply_scraped_checks(opp: Opportunity, today: date | None = None) -> list[di
             opp.budget = None
             opp.budget_total_eur = None
             reviews.append(review_item(opp, "amount_without_currency", "budget", fact.quote))
-    if opp.deadline_at and opp.deadline_at.date() < today and _marked_open(opp):
+    from app.sources.dates import calendar_deadline
+
+    deadline_day = calendar_deadline(opp)
+    if deadline_day and deadline_day < today and _marked_open(opp):
         quote = next(
             (fact.quote for fact in opp.facts if fact.origin == FactOrigin.scraped and fact.field == "deadline_at"),
             None,

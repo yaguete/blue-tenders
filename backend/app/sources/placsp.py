@@ -21,6 +21,7 @@ from app.models.opportunity import (
     OpportunityType,
 )
 from app.sources.base import Source
+from app.sources.dates import normalize_ref, organ_key, place
 from app.vertical import Vertical
 
 # Feed de licitaciones de perfiles del contratante. Documentado en la
@@ -73,13 +74,15 @@ def _published(entry: ET.Element) -> date | None:
 
 
 def _parse_dt(value: str | None) -> datetime | None:
-    if not value:
-        return None
-    text = value.strip().replace("Z", "+00:00")
-    try:
-        return datetime.fromisoformat(text)
-    except ValueError:
-        return None
+    placed = place(value, "Europe/Madrid") if value else None
+    return placed.at if placed else None
+
+
+def _nif(entry: ET.Element) -> str | None:
+    for node in entry.iter():
+        if _local(node.tag) == "ID" and node.attrib.get("schemeName") == "NIF" and node.text:
+            return node.text.strip()
+    return None
 
 
 class PlacspSource(Source):
@@ -150,27 +153,37 @@ class PlacspSource(Source):
                 party = _find_text(node, "Name")
                 break
         nuts = _find_text(entry, "CountrySubentityCode")
+        status = raw.get("status") or ""
+        if status == "PRE":
+            notice_type = OpportunityType.prior_information_notice
+        elif status in _CLOSED:
+            notice_type = OpportunityType.award
+        else:
+            notice_type = OpportunityType.tender
+        deadline = _submission_deadline(entry)
         return Opportunity(
             id=Opportunity.make_id(self.id, external),
             source_id=self.id,
             external_id=external,
             url=link or "https://contrataciondelestado.es/",
-            type=OpportunityType.award if (raw.get("status") or "") in _CLOSED else OpportunityType.tender,
+            type=notice_type,
             title=title,
             description=_find_text(entry, "summary") or _find_text(entry, "Description"),
-            buyer=Buyer(name=party, country="ES") if party else None,
+            buyer=Buyer(name=party, country="ES", identifier=organ_key(_nif(entry))) if party else None,
             country="ES",
             region=nuts,
             nuts=[nuts] if nuts else [],
             cpv=list(dict.fromkeys(cpv)),
             budget=budget,
             language="es",
-            deadline_at=_submission_deadline(entry),
+            deadline_at=deadline.at if deadline else None,
+            deadline_day=deadline.day if deadline else None,
+            deadline_has_time=deadline.has_time if deadline else None,
             published_at=_published(entry),
             documents=_documents(entry, link),
             facts=_closed_facts(entry) if (raw.get("status") or "") in _CLOSED else [],
             call_id=external,
-            dedupe_key=external,
+            dedupe_key=f"ES:{normalize_ref(external)}",
             raw={"external_id": external, "procedure": external, "procedure-identifier": external},
         )
 
@@ -341,18 +354,20 @@ def _named(entry: ET.Element, name: str) -> list[ET.Element]:
     return [node for node in entry.iter() if _local(node.tag) == name]
 
 
-def _submission_deadline(entry: ET.Element) -> datetime | None:
+def _submission_deadline(entry: ET.Element):
+    """Solo el plazo de presentación. Un EndDate suelto puede ser el fin de ejecución."""
     period = None
     for node in entry.iter():
         if _local(node.tag) == "TenderSubmissionDeadlinePeriod":
             period = node
             break
-    node = period if period is not None else entry
-    day = _find_text(node, "EndDate") or _find_text(node, "DueDate")
-    clock = _find_text(node, "EndTime") if period is not None else None
+    if period is None:
+        return None
+    day = _find_text(period, "EndDate") or _find_text(period, "DueDate")
+    clock = _find_text(period, "EndTime")
     if day and clock and "T" not in day:
-        return _parse_dt(f"{day}T{clock}")
-    return _parse_dt(day)
+        return place(f"{day}T{clock}", "Europe/Madrid")
+    return place(day, "Europe/Madrid", has_time=False) if day else None
 
 
 class PlacspRegionalSource(PlacspSource):

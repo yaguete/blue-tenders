@@ -10,7 +10,7 @@ import { StatBox } from "@/components/stat-box";
 import { api, type Card, type SearchResponse, type Stats } from "@/lib/api";
 import { profileQuery, useAccount } from "@/lib/session";
 import { comparePath, toggleCompare, useCompareIds } from "@/lib/compare";
-import { calendarDay, checkedAt, daysLeft, metaLine, moneyCompact, openOrUpcomingCount, shortTitle, shownBudget, when } from "@/lib/format";
+import { calendarDay, checkedAt, daysLeft, deadlineText, metaLine, moneyCompact, openOrUpcomingCount, shortTitle, shownBudget } from "@/lib/format";
 import { t } from "@/lib/i18n";
 
 const KINDS = [
@@ -25,16 +25,17 @@ const KINDS = [
 const KIND_IDS = KINDS.map(([id]) => id);
 
 const DEADLINES = [
-  ["open", "deadlineOpen"],
-  ["closing_soon", "deadlineClosing"],
-  ["upcoming", "deadlineUpcoming"],
-  ["closed", "deadlineClosed"],
+  ["open", "deadlineOpen", false],
+  ["closing_soon", "deadlineClosing", true],
+  ["upcoming", "deadlineUpcoming", false],
+  ["undated", "deadlineUndated", false],
+  ["closed", "deadlineClosed", false],
 ] as const;
 
 const DEADLINE_IDS = DEADLINES.map(([id]) => id);
 const PAGE = 20;
 // Upcoming stays out of the working list until someone asks for it.
-const DEFAULT_DEADLINES = ["open", "closing_soon"];
+const DEFAULT_DEADLINES = ["open"];
 const NONE = "none";
 
 function readList(params: URLSearchParams, key: string, all: readonly string[]): string[] {
@@ -399,10 +400,11 @@ function SearchScreen() {
               emptyLabel={t("noDeadlines")}
               selected={deadlines}
               onChange={(next) => commit({ deadlines: next })}
-              options={DEADLINES.map(([id, label]) => ({
+              options={DEADLINES.map(([id, label, indent]) => ({
                 id,
                 name: t(label),
                 count: counts?.deadline?.[id] || 0,
+                indent,
               })).filter((option) => option.count > 0)}
             />
               </>
@@ -606,7 +608,7 @@ function MultiFilter({
   name: string;
   allLabel: string;
   emptyLabel?: string;
-  options: { id: string; name: string; count: number }[];
+  options: { id: string; name: string; count: number; indent?: boolean }[];
   selected: string[];
   onChange: (value: string[]) => void;
 }) {
@@ -676,7 +678,7 @@ function MultiFilter({
             <span>{allLabel}</span>
           </label>
           {options.map((option) => (
-            <label key={option.id} className={choiceRow}>
+            <label key={option.id} className={option.indent ? `${choiceRow} pl-4` : choiceRow}>
               <input
                 type="checkbox"
                 checked={selected.includes(option.id)}
@@ -755,15 +757,15 @@ function SelectedToCompare({ ids }: { ids: string[] }) {
 
 function Row({ item, picking, onOpen }: { item: Card; picking: boolean; onOpen: (id: string) => void }) {
   const upcoming = item.notice === "pin";
-  const left = upcoming ? null : daysLeft(item.deadline_at);
+  const left = upcoming ? null : daysLeft(item.deadline_at, item);
   const urgent = left?.startsWith("Closes in") && Number(left.replace(/\D/g, "")) < 15;
   const title = shortTitle(item.title, item.title_en);
-  const whenLabel = item.deadline_at
-    ? when(item.deadline_at)
+  const whenLabel = item.deadline_at || item.deadline_day
+    ? deadlineText(item)
     : upcoming && item.published_at
       ? // A PIN has no deadline; this slot shows when it was seen. Say so, or it reads like one.
         t("seenDate").replace("{date}", calendarDay(item.published_at))
-      : when(item.deadline_at);
+      : t("noDeadline");
   return (
     <li data-result-id={item.id} className="grid grid-cols-[1fr_auto] gap-4 py-4">
       <div>
