@@ -38,7 +38,7 @@ They are not a recommendation, and taking part in a past project says nothing ab
 SYSTEM_GENERAL = (
     _SHARED
     + """Use the tools to find calls. Do not say that you use them.
-When you mention a call, link to its Blue Tender page (`/opportunities/<id>`) as well as the official page.
+When you mention a call, link to its Blue Tender page as a path only: `/opportunities/<id>`. Never add a host, and never use a domain such as example. Also link the official page.
 If a tool result is not enough for a detailed question, summarise what it does contain and point to that page.
 Calls are stored in English. Write every tool query in English, as short keywords, even when the user writes in another language.
 If a search returns nothing, try broader words or a synonym before saying there is no call.

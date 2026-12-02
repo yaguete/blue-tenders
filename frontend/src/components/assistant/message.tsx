@@ -2,6 +2,7 @@
 
 import type { ReactNode } from "react";
 import { Mail, SquareArrowOutUpRight } from "lucide-react";
+import Link from "next/link";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { ChatMessage, Citation } from "@/lib/assistant-chat";
@@ -86,12 +87,35 @@ function textOf(children: ReactNode): string {
   return "";
 }
 
+const INTERNAL = /^\/(opportunities|search|funders|saved|alerts|profile|updates|compare|login|legal)(\/|$)/;
+
+/** A call link stays on this site. The model sometimes invents a host such as blue-tender.example. */
+function appPath(href: string): string | null {
+  const raw = href.trim();
+  if (!raw || raw.startsWith("mailto:")) return null;
+  try {
+    const url = raw.startsWith("/") ? new URL(raw, "https://local.invalid") : new URL(raw);
+    if (!INTERNAL.test(url.pathname)) return null;
+    return `${url.pathname}${url.search}${url.hash}`;
+  } catch {
+    return null;
+  }
+}
+
 function SmartLink({ href, children }: { href?: string; children?: ReactNode }) {
   if (!href) return <>{children}</>;
   const mail = href.startsWith("mailto:");
   const address = mail ? href.slice("mailto:".length) : href;
   const written = textOf(children);
   const label = written === address || written === href ? collapse(address) : written;
+  const here = appPath(href);
+  if (here) {
+    return (
+      <Link href={here} className="underline" title={here}>
+        {label}
+      </Link>
+    );
+  }
   const Icon = mail ? Mail : SquareArrowOutUpRight;
   return (
     <a
